@@ -470,12 +470,26 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
         </section>
       ) : (
         <>
-          {/* Alertas de Amostra Parcial / Desatualizada */}
-          {(meta?.is_partial_sample || isStaleDataset) && (
+          {/* Alertas de Amostra Parcial / Desatualizada / Registros Excluídos */}
+          {(meta?.is_partial_sample ||
+            isStaleDataset ||
+            (data.dataset_status_breakdown && data.dataset_status_breakdown.excludedCount > 0)) && (
             <section className="rounded-xl border border-amber-500/30 bg-[#12141A] p-4 flex items-start gap-3">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
               <div className="space-y-1 text-xs text-neutral-300">
                 {meta?.partial_sample_warning && <p>{meta.partial_sample_warning}</p>}
+                {data.dataset_status_breakdown && data.dataset_status_breakdown.excludedCount > 0 && (
+                  <p className="text-neutral-300">
+                    Governança da base: <span className="font-mono-tabular text-[#E5C158]">{data.dataset_status_breakdown.eligibleCount}</span> elegíveis (
+                    <span className="font-mono-tabular">{data.dataset_status_breakdown.validCount}</span> valid,{' '}
+                    <span className="font-mono-tabular">{data.dataset_status_breakdown.warningCount}</span> warning,{' '}
+                    <span className="font-mono-tabular">{data.dataset_status_breakdown.rectifiedCount}</span> rectified) ·{' '}
+                    <span className="font-mono-tabular text-amber-300">{data.dataset_status_breakdown.excludedCount}</span> excluídos das estatísticas (
+                    <span className="font-mono-tabular">{data.dataset_status_breakdown.pendingValidationCount}</span> pendentes,{' '}
+                    <span className="font-mono-tabular">{data.dataset_status_breakdown.divergentCount}</span> divergentes,{' '}
+                    <span className="font-mono-tabular">{data.dataset_status_breakdown.rejectedCount}</span> rejeitados).
+                  </p>
+                )}
                 {isStaleDataset && (
                   <p>
                     Dados possivelmente desatualizados: última atualização da base registrada em{' '}
@@ -497,7 +511,11 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                 {meta?.analyzed_contests_count ?? 0}
               </p>
               <p className="mt-1 text-xs text-neutral-400">
-                {meta?.period_label} · {meta?.total_available_contests ?? 0} disponíveis na base
+                {meta?.period_label} · {meta?.total_available_contests ?? 0} elegíveis
+                {data.dataset_status_breakdown &&
+                data.dataset_status_breakdown.totalStoredCount !== data.dataset_status_breakdown.eligibleCount
+                  ? ` (${data.dataset_status_breakdown.totalStoredCount} armazenados)`
+                  : ''}
               </p>
             </div>
 

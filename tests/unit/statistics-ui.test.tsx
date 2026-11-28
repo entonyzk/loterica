@@ -47,6 +47,17 @@ function buildStatsSampleOverview(count: number) {
       ruleVersionNumber: 2,
     },
     cacheHit: false,
+    dataset_status_breakdown: {
+      totalStoredCount: count === 5 ? 7 : count,
+      eligibleCount: count,
+      excludedCount: count === 5 ? 2 : 0,
+      validCount: count,
+      warningCount: 0,
+      rectifiedCount: 0,
+      divergentCount: count === 5 ? 1 : 0,
+      pendingValidationCount: count === 5 ? 1 : 0,
+      rejectedCount: 0,
+    },
     datasetVersionTag: 'ds-mega-sena-v1-abcd1234',
     lastUpdatedAt: '2025-07-10T12:00:00.000Z',
     metadata: {
@@ -356,6 +367,8 @@ describe('Unitários UI — Etapa 4 (Laboratório Estatístico, Central de Dados
     expect(
       await screen.findByText(/Histórico parcial: detectadas 2 lacuna\(s\)/i)
     ).toBeInTheDocument();
+    expect(screen.getByText(/Governança da base:/i)).toBeInTheDocument();
+    expect(screen.getByText(/excluídos das estatísticas/i)).toBeInTheDocument();
     expect(screen.getByText(/Atenção amostral: E = 0\.50 < 5/i)).toBeInTheDocument();
 
     // Aba Coocorrência e busca por número foco
@@ -435,6 +448,30 @@ describe('Unitários UI — Etapa 4 (Laboratório Estatístico, Central de Dados
         if (url.endsWith('/api/admin/ingestion/quality')) {
           return new Response(JSON.stringify({ items: [] }), { status: 200 });
         }
+        if (url.endsWith('/api/admin/ingestion/pending')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 99,
+                  lotteryTypeId: 1,
+                  lotteryCode: 'mega-sena',
+                  lotteryName: 'Mega-Sena',
+                  contestNumber: 2999,
+                  drawDate: '2025-07-10T00:00:00.000Z',
+                  status: 'draft',
+                  validationStatus: 'pending_validation',
+                  ruleVersionId: null,
+                  resultSourceId: 1,
+                  sourceUrl: 'local://pending-audit',
+                  numbers: [1, 2, 3, 4, 5, 6],
+                  createdAt: '2025-07-10T10:00:00.000Z',
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
         if (url.endsWith('/api/admin/ingestion/revisions')) {
           return new Response(JSON.stringify({ items: [] }), { status: 200 });
         }
@@ -453,6 +490,9 @@ describe('Unitários UI — Etapa 4 (Laboratório Estatístico, Central de Dados
     renderWithRole('admin', <AdminView />);
     expect(await screen.findByLabelText('Central de Dados LOTUS')).toBeInTheDocument();
     expect(await screen.findByText('ds-mega-sena-v1-abcd1234')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /Qualidade e Divergências/i }));
+    expect(await screen.findByText(/Concurso #2999/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Aprovar \(Válido\)/i })).toBeInTheDocument();
   });
 
   it('exibe HistoryView com dezenas sorteadas, proveniência detalhada e histórico autenticado do usuário', async () => {

@@ -6,6 +6,25 @@ import {
 } from '../../../src/modules/probabilities/rule-validity.ts';
 import type { NormalizedContestInput, NormalizedPrizeTierInput } from './providers/types.ts';
 
+export const ELIGIBLE_STATISTICS_VALIDATION_STATUSES = [
+  'valid',
+  'warning',
+  'rectified',
+] as const;
+
+export type EligibleStatisticsValidationStatus =
+  (typeof ELIGIBLE_STATISTICS_VALIDATION_STATUSES)[number];
+
+export function isEligibleStatisticsValidationStatus(
+  status: string | null | undefined
+): status is EligibleStatisticsValidationStatus {
+  return (
+    status === 'valid' ||
+    status === 'warning' ||
+    status === 'rectified'
+  );
+}
+
 export interface ContestValidationResult {
   valid: boolean;
   validationStatus: 'valid' | 'warning' | 'rejected';

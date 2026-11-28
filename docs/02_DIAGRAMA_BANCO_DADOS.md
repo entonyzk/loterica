@@ -15,6 +15,7 @@ erDiagram
     USERS ||--o{ INGESTION_JOBS : triggers
 
     LOTTERY_TYPES ||--o{ LOTTERY_RULE_VERSIONS : versions
+    LOTTERY_TYPES ||--o{ LOTTERY_TARIFF_VERSIONS : prices
     LOTTERY_TYPES ||--o{ SPECIAL_EVENTS : hosts
     LOTTERY_TYPES ||--o{ CONTESTS : groups
     LOTTERY_TYPES ||--o{ DATASET_VERSIONS : snapshots
@@ -42,20 +43,21 @@ erDiagram
     STRATEGIES ||--o{ BACKTEST_RUNS : executes
 ```
 
-## Dicionário das 19 Entidades (Etapas 1 a 4)
+## Dicionário das 20 Entidades (Etapas 1 a 4)
 
 | Tabela | Chave Primária | Chaves Estrangeiras | Índices Principais | Propósito |
 | :--- | :--- | :--- | :--- | :--- |
 | `users` | `id` (serial) | — | `uid` (unique), `email` (unique), `role`, `status` | Usuários autenticados, hash scrypt opcional e RBAC |
 | `lottery_types` | `id` (serial) | — | `code` (unique), `status` | Modalidades configuráveis (incl. `+Milionária` `awaiting_rules`) |
-| `lottery_rule_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Histórico imutável de regras matemáticas e tarifas |
+| `lottery_rule_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Histórico imutável de regras estruturais (`rule_scope`: `structural` \| `structural_and_tariff`), desde 1996/2003 |
+| `lottery_tariff_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Histórico separado de tarifas comerciais (`simple_bet_price_cents`, `is_verified`), sem inventar preços pré-nov/2019 |
 | `special_events` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, event_type, year)` unique | Concursos especiais vinculados |
-| `data_sources` | `id` (serial) | — | `name` (unique) | Fontes oficiais, `adapter_key`, `adapter_version` e status |
-| `dataset_versions` | `id` (serial) | `lottery_type_id`, `created_by_user_id` | `(lottery_type_id, version_number)` unique, `version_tag` unique | Versões e checksums SHA-256 de datasets históricos |
-| `ingestion_jobs` | `id` (serial) | `lottery_type_id`, `data_source_id`, `triggered_by_user_id` | `(lottery_type_id, started_at)`, `status` | Controle de execuções, progresso e `checkpoint_state` para retomada |
-| `ingestion_job_items` | `id` (serial) | `job_id`, `contest_id` | `(job_id, status)`, `(job_id, contest_number)` | Log item a item de inserções, duplicidades, divergências e erros |
+| `data_sources` | `id` (serial) | — | `name` (unique) | Fontes cadastradas, `adapter_key`, `adapter_version` e status |
+| `dataset_versions` | `id` (serial) | `lottery_type_id`, `created_by_user_id` | `(lottery_type_id, version_number)` unique, `version_tag` unique | Versões, checksums SHA-256 e contagens por estado (`total_stored_count`, `valid_count`, `warning_count`, `rectified_count`, `divergent_count`, `pending_validation_count`, `rejected_count`, `gaps_count`, `missing_contests_count`) |
+| `ingestion_jobs` | `id` (serial) | `lottery_type_id`, `data_source_id`, `triggered_by_user_id` | `(lottery_type_id, started_at)`, `status` | Controle de execuções em lote, intervalos e `checkpoint_state` (`nextContestNumber`) para retomada |
+| `ingestion_job_items` | `id` (serial) | `job_id`, `contest_id` | `(job_id, status)`, `(job_id, contest_number)` | Log item a item de inserções, duplicidades, divergências, lacunas 404 e erros |
 | `contests` | `id` (serial) | `lottery_type_id`, `rule_version_id`, `special_event_id`, `result_source_id`, `ingestion_job_id`, `dataset_version_id` | `(lottery_type_id, contest_number)` unique, `(lottery_type_id, draw_date)`, `validation_status`, `raw_content_hash` | Concursos oficiais com proveniência completa |
-| `contest_revisions` | `id` (serial) | `contest_id`, `changed_by_user_id` | `(contest_id, revision_number)` unique | Snapshots pré e pós retificação oficial auditada |
+| `contest_revisions` | `id` (serial) | `contest_id`, `changed_by_user_id` | `(contest_id, revision_number)` unique | Snapshots pré e pós retificação oficial ou promoção administrativa |
 | `data_validation_issues` | `id` (serial) | `lottery_type_id`, `contest_id`, `job_id`, `resolved_by_user_id` | `(lottery_type_id, status)`, `(issue_type, status)` | Fila de divergências entre fontes, lacunas e regras inconsistentes |
 | `drawn_numbers` | `id` (serial) | `contest_id` | `contest_id`, `(contest_id, number_value)` | Dezenas sorteadas, ordem e grupos |
 | `prize_tiers` | `id` (serial) | `contest_id` | `contest_id` | Faixas de premiação, ganhadores e valor em centavos |

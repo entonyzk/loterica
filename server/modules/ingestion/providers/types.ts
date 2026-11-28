@@ -30,13 +30,46 @@ export interface ProviderSourceInfo {
   stabilityNote: string;
 }
 
+export interface ContestRangeInterval {
+  startContest: number;
+  endContest: number;
+}
+
+export type ProviderFetchErrorCode =
+  | 'NOT_FOUND_404'
+  | 'RATE_LIMITED'
+  | 'TIMEOUT'
+  | 'OFFLINE'
+  | 'INVALID_PAYLOAD'
+  | 'UNSUPPORTED_HOST'
+  | 'UNKNOWN';
+
 export interface ProviderFetchResult {
   contests: NormalizedContestInput[];
   warnings: string[];
-  errors: Array<{ contestNumber?: number; rowIndex?: number; message: string }>;
+  errors: Array<{
+    contestNumber?: number;
+    rowIndex?: number;
+    code?: ProviderFetchErrorCode;
+    message: string;
+  }>;
   rateLimited?: boolean;
+  timedOut?: boolean;
   partial?: boolean;
   lastProcessedContestNumber?: number;
+  nextContestNumber?: number | null;
+  requestedRange?: ContestRangeInterval;
+  consultedRange?: ContestRangeInterval | null;
+  processedCount?: number;
+  missingContests?: number[];
+  transientErrorContests?: number[];
+}
+
+export interface FetchContestRangeOptions {
+  maxBatchSize?: number;
+  skipContestNumbers?: Set<number>;
+  pauseOnTimeout?: boolean;
+  onProgress?: (done: number, total: number) => void;
 }
 
 export interface LotteryDataProvider {
@@ -49,10 +82,15 @@ export interface LotteryDataProvider {
     lotteryCode: string,
     startContest: number,
     endContest: number,
-    options?: { maxBatchSize?: number; onProgress?: (done: number, total: number) => void }
+    options?: FetchContestRangeOptions
   ): Promise<ProviderFetchResult>;
   fetchHistoricalDataset(
     lotteryCode: string,
-    options?: { maxBatchSize?: number; startFromContest?: number }
+    options?: {
+      maxBatchSize?: number;
+      startFromContest?: number;
+      skipContestNumbers?: Set<number>;
+      pauseOnTimeout?: boolean;
+    }
   ): Promise<ProviderFetchResult>;
 }

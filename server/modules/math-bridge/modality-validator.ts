@@ -1,9 +1,15 @@
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '../../../src/db/index.ts';
-import { contests, lotteryRuleVersions, lotteryTypes } from '../../../src/db/schema.ts';
+import {
+  contests,
+  lotteryRuleVersions,
+  lotteryTariffVersions,
+  lotteryTypes,
+} from '../../../src/db/schema.ts';
 import {
   classifyRuleTemporalStatus,
   hasCompleteRuleParameters,
+  selectActiveTariffVersion,
   selectActiveVerifiedRuleVersion,
 } from '../../../src/modules/probabilities/rule-validity.ts';
 
@@ -29,6 +35,7 @@ export interface ModalityRuleVersionRecord {
   numberUniverseMax: number | null;
   drawnNumbersCount: number | null;
   mathModelType?: string | null;
+  ruleScope?: string | null;
   simpleBetPriceCents?: number | null;
   priceUpdatedAt?: Date | null;
   priceSource?: string | null;
@@ -40,6 +47,20 @@ export interface ModalityRuleVersionRecord {
   isLocked: boolean;
   validFrom: Date;
   validTo: Date | null;
+}
+
+export interface ModalityTariffVersionRecord {
+  id: number;
+  lotteryTypeId: number;
+  versionNumber: number;
+  simpleBetPriceCents: number | null;
+  currency: string;
+  validFrom: Date;
+  validTo: Date | null;
+  officialSource: string;
+  sourceUrl?: string | null;
+  isVerified: boolean;
+  notes?: string | null;
 }
 
 export interface ContestReferenceRecord {
@@ -55,6 +76,7 @@ export interface ModalityRuleRepository {
   findLotteryById(id: number): Promise<ModalityRecord | null>;
   findLotteryByCode(code: string): Promise<ModalityRecord | null>;
   findRuleVersionsByLotteryId(lotteryTypeId: number): Promise<ModalityRuleVersionRecord[]>;
+  findTariffVersionsByLotteryId?(lotteryTypeId: number): Promise<ModalityTariffVersionRecord[]>;
   findContestById?(id: number): Promise<ContestReferenceRecord | null>;
   findContestByLotteryAndNumber?(
     lotteryTypeId: number,
@@ -103,6 +125,7 @@ export const postgresModalityRuleRepository: ModalityRuleRepository = {
         numberUniverseMax: lotteryRuleVersions.numberUniverseMax,
         drawnNumbersCount: lotteryRuleVersions.drawnNumbersCount,
         mathModelType: lotteryRuleVersions.mathModelType,
+        ruleScope: lotteryRuleVersions.ruleScope,
         simpleBetPriceCents: lotteryRuleVersions.simpleBetPriceCents,
         priceUpdatedAt: lotteryRuleVersions.priceUpdatedAt,
         priceSource: lotteryRuleVersions.priceSource,
@@ -118,6 +141,26 @@ export const postgresModalityRuleRepository: ModalityRuleRepository = {
       .from(lotteryRuleVersions)
       .where(eq(lotteryRuleVersions.lotteryTypeId, lotteryTypeId))
       .orderBy(desc(lotteryRuleVersions.versionNumber), asc(lotteryRuleVersions.id));
+  },
+
+  async findTariffVersionsByLotteryId(lotteryTypeId: number) {
+    return db
+      .select({
+        id: lotteryTariffVersions.id,
+        lotteryTypeId: lotteryTariffVersions.lotteryTypeId,
+        versionNumber: lotteryTariffVersions.versionNumber,
+        simpleBetPriceCents: lotteryTariffVersions.simpleBetPriceCents,
+        currency: lotteryTariffVersions.currency,
+        validFrom: lotteryTariffVersions.validFrom,
+        validTo: lotteryTariffVersions.validTo,
+        officialSource: lotteryTariffVersions.officialSource,
+        sourceUrl: lotteryTariffVersions.sourceUrl,
+        isVerified: lotteryTariffVersions.isVerified,
+        notes: lotteryTariffVersions.notes,
+      })
+      .from(lotteryTariffVersions)
+      .where(eq(lotteryTariffVersions.lotteryTypeId, lotteryTypeId))
+      .orderBy(desc(lotteryTariffVersions.versionNumber), asc(lotteryTariffVersions.id));
   },
 
   async findContestById(id: number) {
@@ -221,9 +264,12 @@ export interface ValidatedTheoreticalExecution {
         maxNumbersToChoose: number;
         chosenCount: number;
         mathModelType: LotteryMathModelType;
+        ruleScope?: string;
         simpleBetPriceCents: number | null;
         priceUpdatedAt: string | null;
         priceSource: string | null;
+        tariffVersionId?: number | null;
+        tariffIsVerified?: boolean;
         prizeTiers: PrizeTierConfigItem[];
         officialSource: string;
         isVerified: true;
@@ -568,6 +614,30 @@ export async function resolveAndValidateTheoreticalInput(
     );
   }
 
+  const tariffVersions = repository.findTariffVersionsByLotteryId
+    ? await repository.findTariffVersionsByLotteryId(lottery.id)
+    : [];
+  const activeTariff =
+    tariffVersions.length > 0
+      ? selectActiveTariffVersion(tariffVersions, effectiveReferenceDate)
+      : null;
+
+  const resolvedPriceCents = activeTariff
+    ? activeTariff.isVerified
+      ? activeTariff.simpleBetPriceCents
+      : null
+    : selectedRule.simpleBetPriceCents ?? null;
+  const resolvedPriceUpdatedAt = activeTariff
+    ? activeTariff.isVerified
+      ? activeTariff.validFrom.toISOString()
+      : null
+    : selectedRule.priceUpdatedAt
+      ? selectedRule.priceUpdatedAt.toISOString()
+      : null;
+  const resolvedPriceSource = activeTariff
+    ? activeTariff.officialSource
+    : selectedRule.priceSource ?? null;
+
   return {
     mode: 'modality',
     lotteryCode: lottery.code,
@@ -595,11 +665,14 @@ export async function resolveAndValidateTheoreticalInput(
       maxNumbersToChoose: maxChoose,
       chosenCount: input.chosenCount,
       mathModelType: normalizeMathModelType(selectedRule.mathModelType),
-      simpleBetPriceCents: selectedRule.simpleBetPriceCents ?? null,
-      priceUpdatedAt: selectedRule.priceUpdatedAt
-        ? selectedRule.priceUpdatedAt.toISOString()
-        : null,
-      priceSource: selectedRule.priceSource ?? null,
+      ruleScope: selectedRule.ruleScope ?? 'structural_and_tariff',
+      simpleBetPriceCents: resolvedPriceCents,
+      priceUpdatedAt: resolvedPriceUpdatedAt,
+      priceSource: resolvedPriceSource,
+      tariffVersionId: activeTariff ? activeTariff.id : null,
+      tariffIsVerified: activeTariff
+        ? activeTariff.isVerified && activeTariff.simpleBetPriceCents !== null
+        : resolvedPriceCents !== null,
       prizeTiers: normalizePrizeTiers(selectedRule.prizeTiersConfig),
       officialSource: selectedRule.officialSource,
       isVerified: true,

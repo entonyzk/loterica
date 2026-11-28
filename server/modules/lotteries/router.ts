@@ -2,10 +2,16 @@ import { asc, eq } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
-import { lotteryRuleVersions, lotteryTypes, specialEvents } from '../../../src/db/schema.ts';
+import {
+  lotteryRuleVersions,
+  lotteryTariffVersions,
+  lotteryTypes,
+  specialEvents,
+} from '../../../src/db/schema.ts';
 import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
 import {
   classifyRuleTemporalStatus,
+  selectActiveTariffVersion,
   selectActiveVerifiedRuleVersion,
 } from '../../../src/modules/probabilities/rule-validity.ts';
 import { validateQuery } from '../../middleware/validate.ts';
@@ -46,30 +52,56 @@ lotteriesRouter.get('/', validateQuery(listQuerySchema), async (req, res) => {
       .select()
       .from(lotteryRuleVersions)
       .orderBy(asc(lotteryRuleVersions.versionNumber));
+    const allTariffVersions = await db
+      .select()
+      .from(lotteryTariffVersions)
+      .orderBy(asc(lotteryTariffVersions.versionNumber));
 
     const referenceNow = new Date();
 
     const items = allLotteries.map((lottery) => {
       const rules = allRuleVersions.filter((r) => r.lotteryTypeId === lottery.id);
+      const tariffs = allTariffVersions.filter((t) => t.lotteryTypeId === lottery.id);
       const activeRule = selectActiveVerifiedRuleVersion(rules, referenceNow);
+      const activeTariff = selectActiveTariffVersion(tariffs, referenceNow);
       return {
         ...lottery,
         specialEvents: allEvents.filter((e) => e.lotteryTypeId === lottery.id),
         ruleVersionsCount: rules.length,
+        tariffVersionsCount: tariffs.length,
         activeRuleVersionId: activeRule?.id ?? null,
+        activeTariffVersionId: activeTariff?.id ?? null,
+        activeTariffSummary: activeTariff
+          ? {
+              id: activeTariff.id,
+              versionNumber: activeTariff.versionNumber,
+              simpleBetPriceCents: activeTariff.isVerified ? activeTariff.simpleBetPriceCents : null,
+              currency: activeTariff.currency,
+              isVerified: activeTariff.isVerified,
+              officialSource: activeTariff.officialSource,
+              validFrom: activeTariff.validFrom,
+              validTo: activeTariff.validTo,
+            }
+          : null,
         activeRuleSummary: activeRule
           ? {
               id: activeRule.id,
               versionNumber: activeRule.versionNumber,
               mathModelType: activeRule.mathModelType,
+              ruleScope: activeRule.ruleScope,
               numberUniverseMin: activeRule.numberUniverseMin,
               numberUniverseMax: activeRule.numberUniverseMax,
               drawnNumbersCount: activeRule.drawnNumbersCount,
               minNumbersToChoose: activeRule.minNumbersToChoose,
               maxNumbersToChoose: activeRule.maxNumbersToChoose,
-              simpleBetPriceCents: activeRule.simpleBetPriceCents,
-              priceUpdatedAt: activeRule.priceUpdatedAt,
-              priceSource: activeRule.priceSource,
+              simpleBetPriceCents:
+                activeTariff?.isVerified
+                  ? activeTariff.simpleBetPriceCents
+                  : activeRule.simpleBetPriceCents,
+              priceUpdatedAt: activeTariff?.isVerified
+                ? activeTariff.validFrom
+                : activeRule.priceUpdatedAt,
+              priceSource: activeTariff?.officialSource ?? activeRule.priceSource,
               prizeTiersConfig: activeRule.prizeTiersConfig,
               officialSource: activeRule.officialSource,
               validFrom: activeRule.validFrom,
@@ -148,7 +180,14 @@ lotteriesRouter.get('/:id', async (req, res) => {
       .where(eq(lotteryRuleVersions.lotteryTypeId, lottery.id))
       .orderBy(asc(lotteryRuleVersions.versionNumber));
 
+    const tariffVersionsRaw = await db
+      .select()
+      .from(lotteryTariffVersions)
+      .where(eq(lotteryTariffVersions.lotteryTypeId, lottery.id))
+      .orderBy(asc(lotteryTariffVersions.versionNumber));
+
     const activeRule = selectActiveVerifiedRuleVersion(ruleVersionsRaw, referenceDate);
+    const activeTariff = selectActiveTariffVersion(tariffVersionsRaw, referenceDate);
     const ruleVersions = ruleVersionsRaw.map((rule) => ({
       ...rule,
       temporalStatus: classifyRuleTemporalStatus(rule, referenceDate),
@@ -158,8 +197,11 @@ lotteriesRouter.get('/:id', async (req, res) => {
       ...lottery,
       referenceDate: referenceDate.toISOString(),
       activeRuleVersionId: activeRule?.id ?? null,
+      activeTariffVersionId: activeTariff?.id ?? null,
+      activeTariffVersion: activeTariff ?? null,
       specialEvents: events,
       ruleVersions,
+      tariffVersions: tariffVersionsRaw,
     });
   } catch (error) {
     console.error('Failed to get lottery details:', error);

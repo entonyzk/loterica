@@ -75,6 +75,7 @@ export const lotteryRuleVersions = pgTable(
     numberUniverseMax: integer('number_universe_max'),
     drawnNumbersCount: integer('drawn_numbers_count'),
     mathModelType: text('math_model_type').notNull().default('hypergeometric_single_group'),
+    ruleScope: text('rule_scope').notNull().default('structural_and_tariff'), // 'structural' | 'structural_and_tariff'
     simpleBetPriceCents: integer('simple_bet_price_cents'),
     priceUpdatedAt: timestamp('price_updated_at', { withTimezone: true }),
     priceSource: text('price_source'),
@@ -108,6 +109,45 @@ export const lotteryRuleVersions = pgTable(
     check(
       'chk_rule_choose_order',
       sql`${table.minNumbersToChoose} IS NULL OR ${table.maxNumbersToChoose} IS NULL OR ${table.maxNumbersToChoose} >= ${table.minNumbersToChoose}`
+    ),
+  ]
+);
+
+/**
+ * 3B. LOTTERY_TARIFF_VERSIONS
+ * Separação entre regras comerciais/tarifárias e regras estruturais de sorteio.
+ * Permite atualizar tarifas históricas ou marcar períodos pré-portaria como aguardando verificação tarifária
+ * sem invalidar a validação estrutural de concursos antigos.
+ */
+export const lotteryTariffVersions = pgTable(
+  'lottery_tariff_versions',
+  {
+    id: serial('id').primaryKey(),
+    lotteryTypeId: integer('lottery_type_id')
+      .references(() => lotteryTypes.id, { onDelete: 'cascade' })
+      .notNull(),
+    versionNumber: integer('version_number').notNull(),
+    simpleBetPriceCents: integer('simple_bet_price_cents'),
+    currency: text('currency').notNull().default('BRL'),
+    validFrom: timestamp('valid_from', { withTimezone: true }).notNull(),
+    validTo: timestamp('valid_to', { withTimezone: true }),
+    officialSource: text('official_source').notNull(),
+    sourceUrl: text('source_url'),
+    isVerified: boolean('is_verified').notNull().default(false),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_lottery_tariff_version').on(table.lotteryTypeId, table.versionNumber),
+    index('idx_tariff_versions_validity').on(table.lotteryTypeId, table.validFrom, table.validTo),
+    check('chk_tariff_version_positive', sql`${table.versionNumber} >= 1`),
+    check(
+      'chk_tariff_price_non_negative',
+      sql`${table.simpleBetPriceCents} IS NULL OR ${table.simpleBetPriceCents} >= 0`
+    ),
+    check(
+      'chk_tariff_validity_range',
+      sql`${table.validTo} IS NULL OR ${table.validTo} > ${table.validFrom}`
     ),
   ]
 );
@@ -166,6 +206,14 @@ export const datasetVersions = pgTable(
     versionNumber: integer('version_number').notNull().default(1),
     versionTag: text('version_tag').notNull(),
     contestsCount: integer('contests_count').notNull().default(0),
+    totalStoredCount: integer('total_stored_count').notNull().default(0),
+    validCount: integer('valid_count').notNull().default(0),
+    warningCount: integer('warning_count').notNull().default(0),
+    rectifiedCount: integer('rectified_count').notNull().default(0),
+    divergentCount: integer('divergent_count').notNull().default(0),
+    pendingValidationCount: integer('pending_validation_count').notNull().default(0),
+    rejectedCount: integer('rejected_count').notNull().default(0),
+    gapsCount: integer('gaps_count').notNull().default(0),
     firstContestNumber: integer('first_contest_number'),
     lastContestNumber: integer('last_contest_number'),
     missingContestsCount: integer('missing_contests_count').notNull().default(0),
@@ -588,6 +636,7 @@ export const usersRelations = relations(users, ({ many }) => ({
 
 export const lotteryTypesRelations = relations(lotteryTypes, ({ many }) => ({
   ruleVersions: many(lotteryRuleVersions),
+  tariffVersions: many(lotteryTariffVersions),
   specialEvents: many(specialEvents),
   contests: many(contests),
   datasetVersions: many(datasetVersions),
@@ -605,6 +654,13 @@ export const lotteryRuleVersionsRelations = relations(lotteryRuleVersions, ({ on
     references: [lotteryTypes.id],
   }),
   contests: many(contests),
+}));
+
+export const lotteryTariffVersionsRelations = relations(lotteryTariffVersions, ({ one }) => ({
+  lotteryType: one(lotteryTypes, {
+    fields: [lotteryTariffVersions.lotteryTypeId],
+    references: [lotteryTypes.id],
+  }),
 }));
 
 export const specialEventsRelations = relations(specialEvents, ({ one, many }) => ({

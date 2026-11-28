@@ -5,13 +5,21 @@ import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server.ts';
 import { buildMinimalXlsxBuffer } from '../../server/modules/ingestion/parsers/xlsx-parser.ts';
+import { CaixaPortalLotteryProvider } from '../../server/modules/ingestion/providers/caixa-portal-provider.ts';
+import {
+  executeCaixaSync,
+  resumeIngestionJob,
+} from '../../server/modules/ingestion/service.ts';
 import { db, hasDatabaseCredentials } from '../../src/db/index.ts';
 import {
   analysisHistory,
   auditLogs,
+  contestRevisions,
   contests,
   dataValidationIssues,
   datasetVersions,
+  drawnNumbers,
+  ingestionJobItems,
   ingestionJobs,
   users,
 } from '../../src/db/schema.ts';
@@ -227,16 +235,10 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     }
     await db.delete(auditLogs).where(inArray(auditLogs.actorUid, [adminUid, userUid]));
     await db.delete(dataValidationIssues);
-    if (createdContestIds.length > 0) {
-      await db.delete(contests).where(inArray(contests.id, createdContestIds));
-    } else {
-      await db.delete(contests);
-    }
-    if (createdJobIds.length > 0) {
-      await db.delete(ingestionJobs).where(inArray(ingestionJobs.id, createdJobIds));
-    } else {
-      await db.delete(ingestionJobs);
-    }
+    await db.delete(ingestionJobItems);
+    await db.delete(contestRevisions);
+    await db.delete(contests);
+    await db.delete(ingestionJobs);
     await db.delete(datasetVersions);
     if (userIds.length > 0) {
       await db.delete(users).where(inArray(users.id, userIds));
@@ -458,4 +460,258 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     expect(statsAfterRectify.metadata.dataset_version).toBeTruthy();
     expect(statsAfterRectify.metadata.dataset_version).not.toBe(stats1.metadata.dataset_version);
   });
+
+  it('impõe elegibilidade estrita (valid/warning/rectified), exclui pending_validation/rejected/divergent e promove pending_validation via endpoint admin', async () => {
+    // Limpa estado da Lotofácil antes do cenário isolado
+    const lotoContests = await db
+      .select({ id: contests.id })
+      .from(contests)
+      .where(eq(contests.lotteryTypeId, 2));
+    if (lotoContests.length > 0) {
+      await db.delete(contests).where(eq(contests.lotteryTypeId, 2));
+    }
+
+    const baseNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+    const insertSampleContest = async (
+      contestNumber: number,
+      validationStatus: string,
+      opts?: { withSource?: boolean; withRule?: boolean; nums?: number[] }
+    ) => {
+      const [row] = await db
+        .insert(contests)
+        .values({
+          lotteryTypeId: 2,
+          ruleVersionId: opts?.withRule === false ? null : null,
+          contestNumber,
+          drawDate: new Date('2024-06-15T00:00:00.000Z'),
+          status: validationStatus === 'pending_validation' ? 'draft' : 'published',
+          validationStatus,
+          sourceUrl: opts?.withSource === false ? null : `local://test/lotofacil/${contestNumber}`,
+          rawContentHash: `hash-loto-${contestNumber}-${Date.now()}`,
+        })
+        .returning();
+      await db.insert(drawnNumbers).values(
+        (opts?.nums ?? baseNumbers).map((n, i) => ({
+          contestId: row.id,
+          numberValue: n,
+          drawOrder: i + 1,
+          drawGroup: 1,
+        }))
+      );
+      return row;
+    };
+
+    // Primeiro importa 2 elegíveis via API oficial (valid e warning)
+    const lotoCsv = [
+      'Concurso;Data Sorteio;' +
+        Array.from({ length: 15 }, (_, i) => `Bola${i + 1}`).join(';') +
+        ';Ganhadores 15 acertos;Rateio 15 acertos',
+      '3001;02/01/2024;' + baseNumbers.join(';') + ';1;1500000,00',
+      '3002;03/01/2024;' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16].join(';') + ';0;0,00',
+    ].join('\n');
+    const impLotoRes = await fetch(`${baseUrl}/api/admin/ingestion/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+      body: JSON.stringify({ lotteryId: 'lotofacil', format: 'csv', csvText: lotoCsv }),
+    });
+    expect(impLotoRes.status).toBe(200);
+
+    // Insere manualmente registros em estados NÃO elegíveis e sem regra
+    const pendingWithSource = await insertSampleContest(3003, 'pending_validation', {
+      withSource: true,
+    });
+    const pendingNoSource = await insertSampleContest(3004, 'pending_validation', {
+      withSource: false,
+    });
+    await insertSampleContest(3005, 'rejected');
+    await insertSampleContest(3006, 'divergent');
+    await insertSampleContest(3007, 'invalid');
+
+    // Estatísticas devem considerar APENAS os 2 elegíveis (#3001 e #3002), nunca 3003..3007
+    const lotoStatsRes = await fetch(`${baseUrl}/api/statistics/lotofacil`);
+    expect(lotoStatsRes.status).toBe(200);
+    const lotoStats = await lotoStatsRes.json();
+    expect(lotoStats.metadata.analyzed_contests_count).toBe(2);
+    expect(lotoStats.metadata.total_available_contests).toBe(2);
+    expect(lotoStats.dataset_status_breakdown.totalStoredCount).toBe(7);
+    expect(lotoStats.dataset_status_breakdown.eligibleCount).toBe(2);
+    expect(lotoStats.dataset_status_breakdown.excludedCount).toBe(5);
+    expect(lotoStats.dataset_status_breakdown.pendingValidationCount).toBe(2);
+    expect(lotoStats.dataset_status_breakdown.rejectedCount).toBe(2);
+    expect(lotoStats.dataset_status_breakdown.divergentCount).toBe(1);
+
+    // Lista pendências administrativas
+    const pendingListRes = await fetch(`${baseUrl}/api/admin/ingestion/pending?lotteryId=2`, {
+      headers: { Authorization: 'Bearer token-admin' },
+    });
+    expect(pendingListRes.status).toBe(200);
+    const pendingList = await pendingListRes.json();
+    expect(pendingList.total).toBe(2);
+
+    // Tentar aprovar concurso sem fonte verificável deve falhar com 400
+    const promoteNoSourceRes = await fetch(
+      `${baseUrl}/api/admin/ingestion/contests/${pendingNoSource.id}/review-pending`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({ action: 'approve_warning', reason: 'Tentativa sem fonte' }),
+      }
+    );
+    expect(promoteNoSourceRes.status).toBe(400);
+
+    // Promove concurso #3003 com fonte verificável (sem faixas de prêmio -> approve_warning)
+    const promoteOkRes = await fetch(
+      `${baseUrl}/api/admin/ingestion/contests/${pendingWithSource.id}/review-pending`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-admin' },
+        body: JSON.stringify({
+          action: 'approve_warning',
+          reason: 'Homologado após conferência com fonte documental',
+        }),
+      }
+    );
+    expect(promoteOkRes.status).toBe(200);
+    const promoteOk = await promoteOkRes.json();
+    expect(promoteOk.validationStatus).toBe('warning');
+    expect(promoteOk.ruleVersionId).toBeTruthy();
+
+    // Cache invalidado e agora 3 concursos entram nas estatísticas
+    const lotoStatsAfterRes = await fetch(`${baseUrl}/api/statistics/lotofacil`);
+    expect(lotoStatsAfterRes.status).toBe(200);
+    const lotoStatsAfter = await lotoStatsAfterRes.json();
+    expect(lotoStatsAfter.cacheHit).toBe(false);
+    expect(lotoStatsAfter.metadata.analyzed_contests_count).toBe(3);
+
+    // Limpa Lotofácil antes do teste de 350 concursos
+    await db.delete(dataValidationIssues).where(eq(dataValidationIssues.lotteryTypeId, 2));
+    await db.delete(contests).where(eq(contests.lotteryTypeId, 2));
+    await db.delete(datasetVersions).where(eq(datasetVersions.lotteryTypeId, 2));
+  });
+
+  it('executa importação histórica CAIXA de 350 concursos em lotes de 100 com 429, timeout, 404, checkpoint exato, retomada e zero duplicação no PostgreSQL', async () => {
+    // Limpa Mega-Sena para cenário limpo de 350 concursos (#1..#350)
+    await db.delete(dataValidationIssues).where(eq(dataValidationIssues.lotteryTypeId, 1));
+    await db.delete(contests).where(eq(contests.lotteryTypeId, 1));
+    await db.delete(datasetVersions).where(eq(datasetVersions.lotteryTypeId, 1));
+
+    let fail429Once = true;
+    let failTimeoutOnce = true;
+    const consultedNumbers: number[] = [];
+
+    const mockProvider = new CaixaPortalLotteryProvider({
+      rateLimitDelayMs: 0,
+      maxRetries: 0,
+      fetcher: async (input) => {
+        const url = String(input);
+        const num = Number(url.split('/').pop());
+        consultedNumbers.push(num);
+        if (num === 50 || num === 275) {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (num === 145 && fail429Once) {
+          fail429Once = false;
+          return new Response('Rate Limited', { status: 429 });
+        }
+        if (num === 260 && failTimeoutOnce) {
+          failTimeoutOnce = false;
+          const err = new Error('Timeout');
+          err.name = 'TimeoutError';
+          throw err;
+        }
+        // Data válida crescente após lançamento da Mega-Sena (1996-03-11 + num dias)
+        const d = new Date(Date.UTC(1996, 2, 11 + num - 1));
+        const dd = String(d.getUTCDate()).padStart(2, '0');
+        const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+        const yyyy = d.getUTCFullYear();
+        return new Response(
+          JSON.stringify({
+            numero: num,
+            dataApuracao: `${dd}/${mm}/${yyyy}`,
+            listaDezenas: ['04', '05', '30', '33', '41', '52'],
+            listaRateioPremio: [
+              { descricaoFaixa: 'Sena', faixa: 1, numeroDeGanhadores: 0, valorPremio: 0 },
+            ],
+          }),
+          { status: 200 }
+        );
+      },
+    });
+
+    // Passo 1 (Lote 1: #1..#100): total solicitado = 350, deve pausar em nextContestNumber=101 (404 no #50)
+    const step1 = await executeCaixaSync({
+      lotteryIdOrCode: 'mega-sena',
+      mode: 'range',
+      startContest: 1,
+      endContest: 350,
+      maxBatchSize: 100,
+      autoDrainBatches: false,
+      provider: mockProvider,
+    });
+    createdJobIds.push(step1.jobId);
+    expect(step1.status).toBe('paused');
+    expect(step1.partialPaused).toBe(true);
+    expect(step1.nextContestNumber).toBe(101);
+    expect(step1.totalItems).toBe(350);
+    expect(step1.insertedItems).toBe(99); // #50 é 404
+
+    // Passo 2 (Retoma #101..#200): sofre 429 no #145 -> pausa em nextContestNumber=145
+    const step2 = (await resumeIngestionJob(step1.jobId, {
+      provider: mockProvider,
+      maxBatchSize: 100,
+    })) as typeof step1;
+    expect(step2.status).toBe('paused');
+    expect(step2.rateLimited).toBe(true);
+    expect(step2.nextContestNumber).toBe(145);
+    expect(step2.insertedItems).toBe(99 + 44); // 143
+
+    // Passo 3 (Retoma #145..#244): retenta #145 com sucesso e pausa em nextContestNumber=245
+    const step3 = (await resumeIngestionJob(step1.jobId, {
+      provider: mockProvider,
+      maxBatchSize: 100,
+    })) as typeof step1;
+    expect(step3.status).toBe('paused');
+    expect(step3.nextContestNumber).toBe(245);
+    expect(step3.insertedItems).toBe(143 + 100); // 243
+
+    // Passo 4 (Retoma #245..#344): sofre timeout no #260 -> pausa em nextContestNumber=260
+    const step4 = (await resumeIngestionJob(step1.jobId, {
+      provider: mockProvider,
+      maxBatchSize: 100,
+    })) as typeof step1;
+    expect(step4.status).toBe('paused');
+    expect(step4.timedOut).toBe(true);
+    expect(step4.nextContestNumber).toBe(260);
+
+    // Passo 5 (Retoma #260..#350): 404 no #275, conclui todos os 350 concursos (348 existentes + 2 lacunas 404)
+    const step5 = (await resumeIngestionJob(step1.jobId, {
+      provider: mockProvider,
+      maxBatchSize: 100,
+    })) as typeof step1;
+    expect(['completed', 'completed_with_warnings']).toContain(step5.status);
+    expect(step5.partialPaused).toBe(false);
+    expect(step5.nextContestNumber).toBeNull();
+    expect(step5.insertedItems).toBe(348);
+
+    // Verifica integridade no PostgreSQL: exatamente 348 concursos, #145 e #260 presentes e zero duplicatas
+    const storedMega = await db
+      .select({ contestNumber: contests.contestNumber, ruleVersionId: contests.ruleVersionId })
+      .from(contests)
+      .where(eq(contests.lotteryTypeId, 1));
+    expect(storedMega.length).toBe(348);
+    expect(storedMega.some((c) => c.contestNumber === 145)).toBe(true);
+    expect(storedMega.some((c) => c.contestNumber === 260)).toBe(true);
+    expect(storedMega.every((c) => c.ruleVersionId !== null)).toBe(true);
+
+    // Verifica dataset_versions contabiliza corretamente elegíveis e lacunas
+    const latestDs = await db
+      .select()
+      .from(datasetVersions)
+      .where(eq(datasetVersions.lotteryTypeId, 1));
+    const ds = latestDs[latestDs.length - 1];
+    expect(ds.contestsCount).toBe(348);
+    expect(ds.totalStoredCount).toBe(348);
+    expect(ds.missingContestsCount).toBe(2);
+    expect(ds.gapsCount).toBe(2);
+  }, 60_000);
 });

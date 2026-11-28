@@ -37,6 +37,8 @@ DESCRIPTIVE_STATISTICS_DISCLAIMER = (
     "somas ou coocorrências não alteram a probabilidade futura de nenhuma dezena."
 )
 
+ELIGIBLE_VALIDATION_STATUSES = frozenset({"valid", "warning", "rectified"})
+
 
 def _chi2_survival_function(x: float, df: int) -> float:
     """Calcula P(X >= x) para X ~ Chi2(df) = Q(df/2, x/2) com alta precisão.
@@ -122,6 +124,13 @@ def _normalize_contests(
             raise ValueError(f"Concurso duplicado na amostra estatística: #{c_num}.")
         seen_numbers_global.add(c_num)
 
+        v_status = str(c.get("validation_status", "valid")).strip()
+        if v_status not in ELIGIBLE_VALIDATION_STATUSES:
+            raise ValueError(
+                f"Concurso #{c_num} possui estado de validação inelegível para estatísticas: '{v_status}'. "
+                f"Estados permitidos: {sorted(ELIGIBLE_VALIDATION_STATUSES)}."
+            )
+
         nums = [int(n) for n in c["numbers"]]
         if len(nums) != drawn_count:
             raise ValueError(
@@ -140,7 +149,7 @@ def _normalize_contests(
                 "contest_number": c_num,
                 "draw_date": c.get("draw_date"),
                 "numbers": sorted(nums),
-                "validation_status": c.get("validation_status", "valid"),
+                "validation_status": v_status,
                 "source_name": c.get("source_name"),
             }
         )
@@ -167,9 +176,11 @@ def _build_sample_metadata(
     last_draw_date = contests[-1].get("draw_date") if count > 0 else None
 
     status_counts = Counter(str(c.get("validation_status", "valid")) for c in contests)
+    excluded_count = int((source_summary or {}).get("excludedCount", 0) or 0)
     is_empty = count == 0
     is_partial = (
         missing_contests_count > 0
+        or excluded_count > 0
         or (count > 0 and total_available_contests > count and period_label == "Histórico completo")
         or (0 < count < 10)
     )
@@ -177,12 +188,17 @@ def _build_sample_metadata(
     partial_warning: Optional[str] = None
     if is_empty:
         partial_warning = (
-            "Amostra vazia: não há concursos oficiais válidos no recorte selecionado para cálculo estatístico."
+            "Amostra vazia: não há concursos oficiais aprovados no recorte selecionado para cálculo estatístico."
         )
-    elif missing_contests_count > 0:
+    elif missing_contests_count > 0 or excluded_count > 0:
+        parts = []
+        if missing_contests_count > 0:
+            parts.append(f"{missing_contests_count} lacuna(s) de numeração")
+        if excluded_count > 0:
+            parts.append(f"{excluded_count} registro(s) excluído(s) por validação pendente, divergente ou rejeitada")
         partial_warning = (
-            f"Histórico parcial: detectadas {missing_contests_count} lacuna(s) de numeração "
-            "na série ingerida. Interprete médias e intervalos considerando concursos ausentes."
+            f"Histórico parcial: detectadas {' e '.join(parts)}. "
+            "As métricas retratam apenas concursos aprovados (valid/warning/rectified)."
         )
     elif count < 10:
         partial_warning = (

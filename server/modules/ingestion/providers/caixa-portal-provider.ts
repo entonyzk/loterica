@@ -1,9 +1,11 @@
 import { parseBrazilianOrIsoDate, parseMoneyToCents } from '../parsers/csv-parser.ts';
 import { computeContestContentHash } from '../validator.ts';
 import type {
+  FetchContestRangeOptions,
   LotteryDataProvider,
   NormalizedContestInput,
   NormalizedPrizeTierInput,
+  ProviderFetchErrorCode,
   ProviderFetchResult,
   ProviderSourceInfo,
 } from './types.ts';
@@ -67,7 +69,7 @@ export class CaixaPortalLotteryProvider implements LotteryDataProvider {
     sourceType: 'official_api',
     baseUrl: 'https://servicebus2.caixa.gov.br/portaldeloterias/api',
     stabilityNote:
-      'Adaptador isolado para o endpoint JSON do portal da CAIXA com controle de taxa, backoff e fallback administrativo via CSV/XLSX caso indisponível.',
+      'Endpoint JSON utilizado pelo portal web da CAIXA (sem contrato REST público ou SLA oficial garantido). Isolado neste adaptador com retries, backoff, controle de taxa e alternativa administrativa via CSV/XLSX.',
   };
 
   private readonly baseUrl: string;
@@ -287,69 +289,150 @@ export class CaixaPortalLotteryProvider implements LotteryDataProvider {
     lotteryCode: string,
     startContest: number,
     endContest: number,
-    options?: { maxBatchSize?: number; onProgress?: (done: number, total: number) => void }
+    options?: FetchContestRangeOptions
   ): Promise<ProviderFetchResult> {
     if (startContest < 1 || endContest < startContest) {
       throw new Error('Intervalo de concursos inválido para coleta.');
     }
-    const maxBatch = Math.min(options?.maxBatchSize ?? 200, 500);
+    const maxBatch = Math.min(Math.max(1, options?.maxBatchSize ?? 200), 500);
     const cappedEnd = Math.min(endContest, startContest + maxBatch - 1);
     const total = cappedEnd - startContest + 1;
+    const pauseOnTimeout = options?.pauseOnTimeout ?? true;
+    const skipContestNumbers = options?.skipContestNumbers;
 
     const contests: NormalizedContestInput[] = [];
     const warnings: string[] = [];
     const errors: ProviderFetchResult['errors'] = [];
+    const missingContests: number[] = [];
+    const transientErrorContests: number[] = [];
     let rateLimited = false;
+    let timedOut = false;
     let lastProcessedContestNumber: number | undefined;
+    let nextContestNumber: number | null = null;
+    let consultedStart: number | null = null;
+    let consultedEnd: number | null = null;
+    let processedCount = 0;
 
     if (cappedEnd < endContest) {
       warnings.push(
-        `Lote limitado a ${maxBatch} concursos por execução (${startContest}..${cappedEnd}). Retome o job para continuar até ${endContest}.`
+        `Lote limitado a ${maxBatch} concursos por execução (${startContest}..${cappedEnd} de ${startContest}..${endContest}). Retome o job para continuar até #${endContest}.`
       );
     }
 
     for (let num = startContest; num <= cappedEnd; num++) {
-      if (num > startContest && this.rateLimitDelayMs > 0) {
+      if (skipContestNumbers?.has(num)) {
+        lastProcessedContestNumber = num;
+        processedCount++;
+        options?.onProgress?.(num - startContest + 1, total);
+        continue;
+      }
+
+      if (consultedStart !== null && this.rateLimitDelayMs > 0) {
         await new Promise((r) => setTimeout(r, this.rateLimitDelayMs));
       }
+
+      consultedStart ??= num;
+      consultedEnd = num;
+
       try {
         const item = await this.fetchContestByNumber(lotteryCode, num);
         if (item) {
           contests.push(item);
         } else {
-          errors.push({ contestNumber: num, message: `Concurso #${num} não encontrado na fonte (404).` });
+          missingContests.push(num);
+          errors.push({
+            contestNumber: num,
+            code: 'NOT_FOUND_404',
+            message: `Concurso #${num} não encontrado na fonte (404). Registrado como lacuna potencial.`,
+          });
         }
         lastProcessedContestNumber = num;
+        processedCount++;
       } catch (err) {
         if (err instanceof CaixaPortalError && err.code === 'RATE_LIMITED') {
           rateLimited = true;
+          nextContestNumber = num;
           warnings.push(
-            `Coleta pausada automaticamente no concurso #${num} por controle de taxa da fonte CAIXA.`
+            `Coleta pausada automaticamente no concurso #${num} por controle de taxa (HTTP ${err.statusCode ?? 429}) da fonte CAIXA.`
           );
+          errors.push({
+            contestNumber: num,
+            code: 'RATE_LIMITED',
+            message: err.message,
+          });
           break;
         }
+
+        if (
+          err instanceof CaixaPortalError &&
+          (err.code === 'TIMEOUT' || err.code === 'OFFLINE') &&
+          pauseOnTimeout
+        ) {
+          timedOut = err.code === 'TIMEOUT';
+          nextContestNumber = num;
+          warnings.push(
+            `Coleta pausada automaticamente no concurso #${num} por ${err.code === 'TIMEOUT' ? 'timeout' : 'indisponibilidade temporária'} na fonte CAIXA.`
+          );
+          errors.push({
+            contestNumber: num,
+            code: err.code,
+            message: err.message,
+          });
+          break;
+        }
+
+        const errorCode: ProviderFetchErrorCode =
+          err instanceof CaixaPortalError ? err.code : 'UNKNOWN';
+        transientErrorContests.push(num);
         errors.push({
           contestNumber: num,
+          code: errorCode,
           message: err instanceof Error ? err.message : `Erro ao coletar concurso #${num}.`,
         });
         lastProcessedContestNumber = num;
+        processedCount++;
       }
       options?.onProgress?.(num - startContest + 1, total);
     }
+
+    if (!rateLimited && !timedOut && nextContestNumber === null) {
+      if (cappedEnd < endContest) {
+        nextContestNumber = cappedEnd + 1;
+      } else {
+        nextContestNumber = null;
+      }
+    }
+
+    const partial = cappedEnd < endContest || rateLimited || timedOut || nextContestNumber !== null;
 
     return {
       contests,
       warnings,
       errors,
       rateLimited,
-      partial: cappedEnd < endContest || rateLimited,
+      timedOut,
+      partial,
       lastProcessedContestNumber,
+      nextContestNumber,
+      requestedRange: { startContest, endContest },
+      consultedRange:
+        consultedStart !== null && consultedEnd !== null
+          ? { startContest: consultedStart, endContest: consultedEnd }
+          : null,
+      processedCount,
+      missingContests,
+      transientErrorContests,
     };
   }
 
   async fetchHistoricalDataset(
     lotteryCode: string,
-    options?: { maxBatchSize?: number; startFromContest?: number }
+    options?: {
+      maxBatchSize?: number;
+      startFromContest?: number;
+      skipContestNumbers?: Set<number>;
+      pauseOnTimeout?: boolean;
+    }
   ): Promise<ProviderFetchResult> {
     const latest = await this.fetchLatestContest(lotteryCode);
     if (!latest) {
@@ -357,10 +440,21 @@ export class CaixaPortalLotteryProvider implements LotteryDataProvider {
     }
     const start = Math.max(1, options?.startFromContest ?? 1);
     if (start > latest.contestNumber) {
-      return { contests: [], warnings: ['Base já está atualizada até o último concurso oficial.'], errors: [] };
+      return {
+        contests: [],
+        warnings: ['Base já está atualizada até o último concurso oficial.'],
+        errors: [],
+        partial: false,
+        nextContestNumber: null,
+        processedCount: 0,
+        missingContests: [],
+        transientErrorContests: [],
+      };
     }
     return this.fetchContestRange(lotteryCode, start, latest.contestNumber, {
       maxBatchSize: options?.maxBatchSize,
+      skipContestNumbers: options?.skipContestNumbers,
+      pauseOnTimeout: options?.pauseOnTimeout,
     });
   }
 }

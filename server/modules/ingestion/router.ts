@@ -10,10 +10,12 @@ import {
   getQualityReport,
   listContestRevisions,
   listIngestionJobs,
+  listPendingValidationContests,
   pauseIngestionJob,
   previewTabularImport,
   resolveValidationIssue,
   resumeIngestionJob,
+  reviewPendingContest,
 } from './service.ts';
 
 export const adminIngestionRouter = Router();
@@ -62,6 +64,8 @@ const syncSchema = z.object({
   startContest: z.number().int().positive().optional(),
   endContest: z.number().int().positive().optional(),
   maxBatchSize: z.number().int().min(1).max(500).optional(),
+  skipExisting: z.boolean().optional(),
+  autoDrainBatches: z.boolean().optional(),
 });
 
 const filterLotteryQuerySchema = z.object({
@@ -74,8 +78,15 @@ const resolveIssueSchema = z.object({
   reason: z.string().trim().min(5).max(500),
 });
 
+const reviewPendingSchema = z.object({
+  action: z.enum(['approve_valid', 'approve_warning', 'reject']),
+  reason: z.string().trim().min(5).max(500),
+});
+
 const resumeSchema = z.object({
   maxItemsPerExecution: z.number().int().min(1).max(25_000).optional(),
+  maxBatchSize: z.number().int().min(1).max(500).optional(),
+  autoDrainBatches: z.boolean().optional(),
 });
 
 adminIngestionRouter.get('/overview', async (_req: AuthRequest, res) => {
@@ -148,6 +159,25 @@ adminIngestionRouter.get(
   }
 );
 
+adminIngestionRouter.get(
+  '/pending',
+  validateQuery(filterLotteryQuerySchema),
+  async (req: AuthRequest, res) => {
+    try {
+      const q = (req as unknown as { validatedQuery: z.infer<typeof filterLotteryQuerySchema> })
+        .validatedQuery;
+      const pending = await listPendingValidationContests(q.lotteryId);
+      return res.json(pending);
+    } catch (error) {
+      console.error('Failed to load pending validation contests:', error);
+      return res.status(500).json({
+        error: 'DATABASE_ERROR',
+        message: 'Erro ao consultar concursos pendentes de validação.',
+      });
+    }
+  }
+);
+
 adminIngestionRouter.post('/preview', validateBody(previewSchema), async (req: AuthRequest, res) => {
   try {
     const body = req.body as z.infer<typeof previewSchema>;
@@ -209,6 +239,8 @@ adminIngestionRouter.post('/sync', validateBody(syncSchema), async (req: AuthReq
       startContest: body.startContest,
       endContest: body.endContest,
       maxBatchSize: body.maxBatchSize,
+      skipExisting: body.skipExisting,
+      autoDrainBatches: body.autoDrainBatches,
       actorUserId: req.dbUser?.id ?? null,
       actorUid: req.dbUser?.uid ?? null,
       ipAddress: req.ip ?? null,
@@ -257,6 +289,8 @@ adminIngestionRouter.post(
       const body = req.body as z.infer<typeof resumeSchema>;
       const outcome = await resumeIngestionJob(jobId, {
         maxItemsPerExecution: body.maxItemsPerExecution,
+        maxBatchSize: body.maxBatchSize,
+        autoDrainBatches: body.autoDrainBatches,
         actorUserId: req.dbUser?.id ?? null,
         actorUid: req.dbUser?.uid ?? null,
         ipAddress: req.ip ?? null,
@@ -293,6 +327,32 @@ adminIngestionRouter.post(
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Erro ao resolver ocorrência.';
       return res.status(400).json({ error: 'ISSUE_RESOLUTION_ERROR', message: msg });
+    }
+  }
+);
+
+adminIngestionRouter.post(
+  '/contests/:id/review-pending',
+  validateBody(reviewPendingSchema),
+  async (req: AuthRequest, res) => {
+    try {
+      const contestId = Number(req.params.id);
+      if (!Number.isInteger(contestId) || contestId <= 0) {
+        return res.status(400).json({ error: 'VALIDATION_ERROR', message: 'ID do concurso inválido.' });
+      }
+      const body = req.body as z.infer<typeof reviewPendingSchema>;
+      const result = await reviewPendingContest({
+        contestId,
+        action: body.action,
+        reason: body.reason,
+        actorUserId: req.dbUser?.id ?? null,
+        actorUid: req.dbUser?.uid ?? null,
+        ipAddress: req.ip ?? null,
+      });
+      return res.json(result);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Erro ao revisar concurso pendente.';
+      return res.status(400).json({ error: 'PENDING_REVIEW_ERROR', message: msg });
     }
   }
 );

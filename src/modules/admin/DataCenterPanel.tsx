@@ -17,13 +17,18 @@ interface ModalityInventoryRow {
   name: string;
   status: string;
   totalContests: number;
+  eligibleContestsCount?: number;
   firstContestNumber: number | null;
   lastContestNumber: number | null;
   lastDrawDate: string | null;
   lastImportedAt: string | null;
   validCount: number;
   warningCount: number;
+  rectifiedCount?: number;
   divergentCount: number;
+  pendingValidationCount?: number;
+  rejectedCount?: number;
+  gapsCount?: number;
   missingContestsCount: number;
   datasetVersionTag: string | null;
   openIssuesCount: number;
@@ -58,9 +63,39 @@ interface IngestionJobRow {
   skippedDuplicates: number;
   warningItems: number;
   errorItems: number;
+  checkpointState?: {
+    nextContestNumber?: number | null;
+    requestedStartContest?: number | null;
+    requestedEndContest?: number | null;
+    rateLimited?: boolean;
+    timedOut?: boolean;
+  } | null;
+  summary?: {
+    requestedRange?: { startContest: number; endContest: number } | null;
+    consultedRange?: { startContest: number; endContest: number } | null;
+    importedRange?: { startContest: number; endContest: number } | null;
+    pendingRange?: { startContest: number; endContest: number } | null;
+    missingContestsCount?: number;
+  } | null;
   errorMessage: string | null;
   startedAt: string;
   finishedAt: string | null;
+}
+
+interface PendingContestRow {
+  id: number;
+  lotteryTypeId: number;
+  lotteryCode: string;
+  lotteryName: string;
+  contestNumber: number;
+  drawDate: string | null;
+  status: string;
+  validationStatus: string;
+  ruleVersionId: number | null;
+  resultSourceId: number | null;
+  sourceUrl: string | null;
+  numbers: number[];
+  createdAt: string;
 }
 
 interface ValidationIssueRow {
@@ -149,6 +184,7 @@ export const DataCenterPanel: React.FC = () => {
   const [sources, setSources] = useState<DataSourceOverviewItem[]>([]);
   const [jobs, setJobs] = useState<IngestionJobRow[]>([]);
   const [issues, setIssues] = useState<ValidationIssueRow[]>([]);
+  const [pendingContests, setPendingContests] = useState<PendingContestRow[]>([]);
   const [revisions, setRevisions] = useState<ContestRevisionRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -171,17 +207,19 @@ export const DataCenterPanel: React.FC = () => {
   const [preview, setPreview] = useState<TabularPreviewResponse | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  // Sincronização oficial CAIXA
+  // Sincronização via endpoint JSON do portal CAIXA
   const [syncMode, setSyncMode] = useState<'single_contest' | 'range' | 'incremental' | 'full_history'>(
     'incremental'
   );
   const [syncContestNumber, setSyncContestNumber] = useState<string>('');
   const [syncStartContest, setSyncStartContest] = useState<string>('');
   const [syncEndContest, setSyncEndContest] = useState<string>('');
-  const [syncMaxBatch, setSyncMaxBatch] = useState<string>('25');
+  const [syncMaxBatch, setSyncMaxBatch] = useState<string>('100');
+  const [syncAutoDrain, setSyncAutoDrain] = useState<boolean>(false);
 
-  // Resolução de divergências
+  // Resolução de divergências e pendências
   const [issueReasons, setIssueReasons] = useState<Record<number, string>>({});
+  const [pendingReasons, setPendingReasons] = useState<Record<number, string>>({});
 
   const loadAll = useCallback(async () => {
     if (!idToken || !isAdmin) return;
@@ -189,20 +227,22 @@ export const DataCenterPanel: React.FC = () => {
     setLoadError(null);
     try {
       const headers = { Authorization: `Bearer ${idToken}` };
-      const [ovRes, jobsRes, qualRes, revRes] = await Promise.all([
+      const [ovRes, jobsRes, qualRes, pendRes, revRes] = await Promise.all([
         fetch('/api/admin/ingestion/overview', { headers }),
         fetch('/api/admin/ingestion/jobs', { headers }),
         fetch('/api/admin/ingestion/quality', { headers }),
+        fetch('/api/admin/ingestion/pending', { headers }),
         fetch('/api/admin/ingestion/revisions', { headers }),
       ]);
       if (!ovRes.ok) {
         const err = await ovRes.json().catch(() => ({}));
         throw new Error(err.message || 'Falha ao carregar Central de Dados.');
       }
-      const [ovJson, jobsJson, qualJson, revJson] = await Promise.all([
+      const [ovJson, jobsJson, qualJson, pendJson, revJson] = await Promise.all([
         ovRes.json(),
         jobsRes.ok ? jobsRes.json() : Promise.resolve({ items: [] }),
         qualRes.ok ? qualRes.json() : Promise.resolve({ items: [] }),
+        pendRes.ok ? pendRes.json() : Promise.resolve({ items: [] }),
         revRes.ok ? revRes.json() : Promise.resolve({ items: [] }),
       ]);
 
@@ -211,6 +251,7 @@ export const DataCenterPanel: React.FC = () => {
       setSources(ovJson.sources ?? []);
       setJobs(jobsJson.items ?? []);
       setIssues(qualJson.items ?? []);
+      setPendingContests(pendJson.items ?? []);
       setRevisions(revJson.items ?? []);
 
       setSelectedLotteryId((prev) => {
@@ -384,6 +425,7 @@ export const DataCenterPanel: React.FC = () => {
       if (syncMaxBatch.trim()) {
         payload.maxBatchSize = Number(syncMaxBatch.trim());
       }
+      payload.autoDrainBatches = syncAutoDrain;
 
       const res = await fetch('/api/admin/ingestion/sync', {
         method: 'POST',
@@ -395,18 +437,18 @@ export const DataCenterPanel: React.FC = () => {
       });
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.message || 'Falha ao sincronizar com a fonte CAIXA.');
+        throw new Error(json.message || 'Falha ao sincronizar com o endpoint do portal CAIXA.');
       }
       setBanner({
-        title: `Sincronização CAIXA #${json.jobId} (${json.status})`,
-        details: `Coletados: ${json.totalItems} · Inseridos: ${json.insertedItems} · Duplicados: ${json.skippedDuplicates} · Divergências: ${json.divergentItems}`,
+        title: `Sincronização Portal CAIXA #${json.jobId} (${json.status})`,
+        details: `Solicitados: ${json.totalItems} · Inseridos: ${json.insertedItems} · Duplicados: ${json.skippedDuplicates} · Próximo pendente: ${json.nextContestNumber ?? 'concluído'} · Divergências: ${json.divergentItems}`,
         isError: false,
       });
       await loadAll();
     } catch (err) {
       setBanner({
         title: 'Sincronização externa indisponível ou recusada',
-        details: err instanceof Error ? err.message : 'Erro de comunicação com o portal oficial.',
+        details: err instanceof Error ? err.message : 'Erro de comunicação com o portal público CAIXA.',
         isError: true,
       });
       await loadAll();
@@ -432,7 +474,7 @@ export const DataCenterPanel: React.FC = () => {
       if (!res.ok) throw new Error(json.message || 'Não foi possível retomar o job.');
       setBanner({
         title: `Job #${jobId} retomado (${json.status ?? 'concluído'})`,
-        details: `Processados acumulados: ${json.processedItems ?? '—'} · Inseridos nesta etapa: ${json.insertedItems ?? 0}`,
+        details: `Processados acumulados: ${json.processedItems ?? '—'} · Inseridos acumulados: ${json.insertedItems ?? 0} · Próximo pendente: ${json.nextContestNumber ?? 'nenhum'}`,
         isError: false,
       });
       await loadAll();
@@ -440,6 +482,48 @@ export const DataCenterPanel: React.FC = () => {
       setBanner({
         title: `Erro ao retomar job #${jobId}`,
         details: err instanceof Error ? err.message : 'Falha desconhecida.',
+        isError: true,
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReviewPending = async (
+    contestId: number,
+    action: 'approve_valid' | 'approve_warning' | 'reject'
+  ) => {
+    if (!idToken) return;
+    const reason =
+      (pendingReasons[contestId] ?? '').trim() ||
+      (action === 'reject'
+        ? 'Concurso rejeitado pela auditoria administrativa por ausência de lastro íntegro'
+        : action === 'approve_warning'
+          ? 'Concurso validado administrativamente com ressalva explícita'
+          : 'Concurso homologado administrativamente após conferência de regra histórica e fonte');
+    setBusyAction(`pending-${contestId}`);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/admin/ingestion/contests/${contestId}/review-pending`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ action, reason }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || 'Falha ao revisar concurso pendente.');
+      setBanner({
+        title: `Concurso #${json.contestNumber} atualizado (${json.validationStatus})`,
+        details: `Revisão registrada com sucesso. Cache estatístico e dataset versionado recalculados automaticamente.`,
+        isError: false,
+      });
+      await loadAll();
+    } catch (err) {
+      setBanner({
+        title: `Revisão de concurso recusada`,
+        details: err instanceof Error ? err.message : 'Erro desconhecido.',
         isError: true,
       });
     } finally {
@@ -491,7 +575,7 @@ export const DataCenterPanel: React.FC = () => {
 
   if (!isAdmin) return null;
 
-  const openIssuesCount = issues.filter((i) => i.status === 'open').length;
+  const openIssuesCount = issues.filter((i) => i.status === 'open').length + pendingContests.length;
 
   return (
     <section
@@ -587,7 +671,8 @@ export const DataCenterPanel: React.FC = () => {
                 <tr>
                   <th className="py-2 pr-4 font-medium">Modalidade</th>
                   <th className="py-2 px-3 font-medium">Regra</th>
-                  <th className="py-2 px-3 text-right font-medium">Concursos</th>
+                  <th className="py-2 px-3 text-right font-medium">Elegíveis / Total</th>
+                  <th className="py-2 px-3 text-right font-medium">Estados (V/R/P/D/Rej)</th>
                   <th className="py-2 px-3 font-medium">Faixa</th>
                   <th className="py-2 px-3 font-medium">Dataset</th>
                   <th className="py-2 px-3 text-right font-medium">Lacunas / Ocorrências</th>
@@ -606,7 +691,11 @@ export const DataCenterPanel: React.FC = () => {
                       {m.status === 'active' ? 'Ativa' : 'Aguardando'}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-tabular text-neutral-200">
-                      {m.totalContests}
+                      {m.eligibleContestsCount ?? m.validCount + m.warningCount} / {m.totalContests}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono-tabular text-neutral-400">
+                      {m.validCount}+{m.warningCount} / {m.rectifiedCount ?? 0} /{' '}
+                      {m.pendingValidationCount ?? 0} / {m.divergentCount} / {m.rejectedCount ?? 0}
                     </td>
                     <td className="py-2.5 px-3 font-mono-tabular text-neutral-400">
                       {m.firstContestNumber !== null && m.lastContestNumber !== null
@@ -617,7 +706,7 @@ export const DataCenterPanel: React.FC = () => {
                       {m.datasetVersionTag ?? 'sem dataset'}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-tabular text-neutral-300">
-                      {m.missingContestsCount} lac. / {m.openIssuesCount} ab.
+                      {m.gapsCount ?? 0} gap ({m.missingContestsCount} conc.) / {m.openIssuesCount} ab.
                     </td>
                     <td className="py-2.5 pl-3 text-right font-mono-tabular text-neutral-400">
                       {formatDatePt(m.lastImportedAt)}
@@ -872,12 +961,13 @@ export const DataCenterPanel: React.FC = () => {
             <div className="flex items-center gap-2">
               <GitCompare className="h-4 w-4 text-[#8B5CF6]" />
               <h3 className="font-display text-sm font-semibold text-[#F1F2F4]">
-                Sincronização Oficial CAIXA (Adaptador Isolado)
+                Sincronização Portal CAIXA (Endpoint Público sem SLA Oficial)
               </h3>
             </div>
             <p className="text-xs leading-relaxed text-neutral-400">
-              Executa coleta explícita via API pública oficial da CAIXA com controle de taxa,
-              hash de conteúdo bruto e detecção de divergência sem sobrescrita silenciosa.
+              Adaptador HTTP isolado que consulta o endpoint JSON público do portal CAIXA em lotes
+              com checkpoint, throttle e proteção contra sobrescrita. Para carga massiva garantida,
+              use também a importação CSV/XLSX oficial ao lado.
             </p>
 
             <label className="block text-xs text-neutral-300">
@@ -890,7 +980,7 @@ export const DataCenterPanel: React.FC = () => {
               >
                 <option value="incremental">Incremental (a partir do último armazenado)</option>
                 <option value="single_contest">Concurso único</option>
-                <option value="range">Faixa de concursos</option>
+                <option value="range">Faixa de concursos (em lotes)</option>
                 <option value="full_history">Série completa (em lotes)</option>
               </select>
             </label>
@@ -934,7 +1024,7 @@ export const DataCenterPanel: React.FC = () => {
             )}
 
             <label className="block text-xs text-neutral-300">
-              Tamanho máximo do lote
+              Tamanho do lote por execução
               <input
                 type="number"
                 min={1}
@@ -945,116 +1035,199 @@ export const DataCenterPanel: React.FC = () => {
               />
             </label>
 
+            <label className="inline-flex items-center gap-2 text-xs text-neutral-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={syncAutoDrain}
+                onChange={(e) => setSyncAutoDrain(e.target.checked)}
+                className="rounded border-white/20 bg-[#12141A]"
+              />
+              <span>Drenar múltiplos lotes automaticamente até concluir ou pausar por 429/timeout</span>
+            </label>
+
             <button
               type="button"
               onClick={handleCaixaSync}
               disabled={busyAction !== null || !selectedLotteryId}
               className="w-full rounded-lg border border-[#8B5CF6]/50 bg-[#7C3AED]/15 px-4 py-2 text-xs font-semibold text-neutral-100 hover:bg-[#7C3AED]/25 cursor-pointer disabled:opacity-50"
             >
-              {busyAction === 'sync' ? 'Sincronizando...' : 'Sincronizar Fonte Oficial CAIXA'}
+              {busyAction === 'sync' ? 'Sincronizando...' : 'Sincronizar Portal Público CAIXA'}
             </button>
           </div>
         </div>
       )}
 
-      {/* TAB 3: Qualidade e Divergências */}
+      {/* TAB 3: Qualidade, Pendências e Divergências */}
       {activeTab === 'qualidade' && (
-        <div className="space-y-4">
-          {issues.length === 0 ? (
-            <p className="text-xs text-neutral-400">
-              Nenhuma divergência, lacuna de sequência ou ocorrência de validação registrada.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {issues.map((issue) => (
-                <div
-                  key={issue.id}
-                  className="rounded-lg border border-white/8 bg-[#0D0F14] p-4 text-xs space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-medium text-neutral-200">
-                      #{issue.id} · {issue.lotteryName}
-                      {issue.contestNumber !== null ? ` · Concurso #${issue.contestNumber}` : ''}
-                    </div>
-                    <div className="font-mono-tabular text-neutral-400">
-                      {issue.issueType} · {issue.severity} ·{' '}
-                      <span className={issue.status === 'open' ? 'text-[#E5C158]' : 'text-neutral-400'}>
-                        {issue.status}
+        <div className="space-y-6">
+          {/* Concursos pendentes de validação */}
+          <div className="space-y-3">
+            <h3 className="font-display text-sm font-semibold text-[#F1F2F4]">
+              Concursos Pendentes de Revisão Administrativa (`pending_validation`: {pendingContests.length})
+            </h3>
+            {pendingContests.length === 0 ? (
+              <p className="text-xs text-neutral-400">
+                Nenhum concurso aguardando promoção ou rejeição manual (`pending_validation`).
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {pendingContests.map((pc) => (
+                  <div
+                    key={pc.id}
+                    className="rounded-lg border border-amber-500/25 bg-[#0D0F14] p-4 text-xs space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-neutral-200">
+                        {pc.lotteryName} · Concurso #{pc.contestNumber} ({formatDatePt(pc.drawDate)})
+                      </span>
+                      <span className="font-mono-tabular text-amber-300">
+                        {pc.validationStatus} · Fonte: {pc.sourceUrl ?? (pc.resultSourceId ? `src#${pc.resultSourceId}` : 'ausente')}
                       </span>
                     </div>
-                  </div>
-                  <p className="text-neutral-300">{issue.description}</p>
-
-                  {issue.existingPayload?.numbers && issue.incomingPayload?.numbers && (
-                    <div className="grid grid-cols-1 gap-2 rounded-md border border-white/6 bg-[#12141A] p-2.5 font-mono-tabular text-[11px] sm:grid-cols-2">
-                      <div>
-                        <span className="text-neutral-400">Armazenado: </span>
-                        <span className="text-neutral-200">
-                          {issue.existingPayload.numbers.join(', ')}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-neutral-400">Entrada recebida: </span>
-                        <span className="text-[#E5C158]">
-                          {issue.incomingPayload.numbers.join(', ')}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {issue.status === 'open' ? (
+                    <p className="font-mono-tabular text-neutral-300">
+                      Dezenas: {pc.numbers.map((n) => String(n).padStart(2, '0')).join(' · ')}
+                    </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <input
                         type="text"
                         placeholder="Justificativa auditável da decisão..."
-                        value={issueReasons[issue.id] ?? ''}
+                        value={pendingReasons[pc.id] ?? ''}
                         onChange={(e) =>
-                          setIssueReasons((prev) => ({ ...prev, [issue.id]: e.target.value }))
+                          setPendingReasons((prev) => ({ ...prev, [pc.id]: e.target.value }))
                         }
-                        className="min-w-[240px] flex-1 rounded-md border border-white/12 bg-[#12141A] px-2.5 py-1.5 text-xs text-neutral-100"
+                        className="min-w-[220px] flex-1 rounded-md border border-white/12 bg-[#12141A] px-2.5 py-1.5 text-xs text-neutral-100"
                       />
-                      {issue.issueType === 'source_divergence' && (
-                        <>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => handleReviewPending(pc.id, 'approve_valid')}
+                        className="rounded-md bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0A0B0E] hover:bg-[#E5C158] cursor-pointer"
+                      >
+                        Aprovar (Válido)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => handleReviewPending(pc.id, 'approve_warning')}
+                        className="rounded-md border border-white/14 bg-[#181B22] px-3 py-1.5 text-xs text-neutral-200 hover:text-white cursor-pointer"
+                      >
+                        Aprovar c/ Ressalva
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => handleReviewPending(pc.id, 'reject')}
+                        className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-300 hover:bg-red-500/20 cursor-pointer"
+                      >
+                        Rejeitar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-3 border-t border-white/8 pt-4">
+            <h3 className="font-display text-sm font-semibold text-[#F1F2F4]">
+              Ocorrências, Lacunas e Divergências de Fonte ({issues.length})
+            </h3>
+            {issues.length === 0 ? (
+              <p className="text-xs text-neutral-400">
+                Nenhuma divergência, lacuna de sequência ou ocorrência de validação registrada.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {issues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    className="rounded-lg border border-white/8 bg-[#0D0F14] p-4 text-xs space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-medium text-neutral-200">
+                        #{issue.id} · {issue.lotteryName}
+                        {issue.contestNumber !== null ? ` · Concurso #${issue.contestNumber}` : ''}
+                      </div>
+                      <div className="font-mono-tabular text-neutral-400">
+                        {issue.issueType} · {issue.severity} ·{' '}
+                        <span className={issue.status === 'open' ? 'text-[#E5C158]' : 'text-neutral-400'}>
+                          {issue.status}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-neutral-300">{issue.description}</p>
+
+                    {issue.existingPayload?.numbers && issue.incomingPayload?.numbers && (
+                      <div className="grid grid-cols-1 gap-2 rounded-md border border-white/6 bg-[#12141A] p-2.5 font-mono-tabular text-[11px] sm:grid-cols-2">
+                        <div>
+                          <span className="text-neutral-400">Armazenado: </span>
+                          <span className="text-neutral-200">
+                            {issue.existingPayload.numbers.join(', ')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-neutral-400">Entrada recebida: </span>
+                          <span className="text-[#E5C158]">
+                            {issue.incomingPayload.numbers.join(', ')}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {issue.status === 'open' ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          placeholder="Justificativa auditável da decisão..."
+                          value={issueReasons[issue.id] ?? ''}
+                          onChange={(e) =>
+                            setIssueReasons((prev) => ({ ...prev, [issue.id]: e.target.value }))
+                          }
+                          className="min-w-[240px] flex-1 rounded-md border border-white/12 bg-[#12141A] px-2.5 py-1.5 text-xs text-neutral-100"
+                        />
+                        {issue.issueType === 'source_divergence' && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => handleResolveIssue(issue.id, 'keep_existing')}
+                              className="rounded-md border border-white/14 bg-[#181B22] px-3 py-1.5 text-xs text-neutral-200 hover:text-white cursor-pointer"
+                            >
+                              Manter Existente
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={() => handleResolveIssue(issue.id, 'rectify_with_incoming')}
+                              className="rounded-md bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0A0B0E] hover:bg-[#E5C158] cursor-pointer"
+                            >
+                              Retificar com Entrada
+                            </button>
+                          </>
+                        )}
+                        {issue.issueType !== 'source_divergence' && (
                           <button
                             type="button"
                             disabled={busyAction !== null}
-                            onClick={() => handleResolveIssue(issue.id, 'keep_existing')}
+                            onClick={() => handleResolveIssue(issue.id, 'ignore')}
                             className="rounded-md border border-white/14 bg-[#181B22] px-3 py-1.5 text-xs text-neutral-200 hover:text-white cursor-pointer"
                           >
-                            Manter Existente
+                            Registrar Ciência
                           </button>
-                          <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => handleResolveIssue(issue.id, 'rectify_with_incoming')}
-                            className="rounded-md bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0A0B0E] hover:bg-[#E5C158] cursor-pointer"
-                          >
-                            Retificar com Entrada
-                          </button>
-                        </>
-                      )}
-                      {issue.issueType !== 'source_divergence' && (
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => handleResolveIssue(issue.id, 'ignore')}
-                          className="rounded-md border border-white/14 bg-[#181B22] px-3 py-1.5 text-xs text-neutral-200 hover:text-white cursor-pointer"
-                        >
-                          Registrar Ciência
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    issue.resolutionNotes && (
-                      <p className="text-[11px] text-neutral-400">
-                        Resolução: {issue.resolutionNotes}
-                      </p>
-                    )
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+                        )}
+                      </div>
+                    ) : (
+                      issue.resolutionNotes && (
+                        <p className="text-[11px] text-neutral-400">
+                          Resolução: {issue.resolutionNotes}
+                        </p>
+                      )
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1071,6 +1244,7 @@ export const DataCenterPanel: React.FC = () => {
                   <th className="py-2 pr-3 font-medium">Job</th>
                   <th className="py-2 px-3 font-medium">Modalidade</th>
                   <th className="py-2 px-3 font-medium">Tipo / Adaptador</th>
+                  <th className="py-2 px-3 font-medium">Intervalos / Checkpoint</th>
                   <th className="py-2 px-3 font-medium">Status</th>
                   <th className="py-2 px-3 text-right font-medium">Inseridos / Dup. / Erros</th>
                   <th className="py-2 pl-3 text-right font-medium">Ação</th>
@@ -1083,6 +1257,14 @@ export const DataCenterPanel: React.FC = () => {
                     <td className="py-2 px-3 text-neutral-200">{job.lotteryName}</td>
                     <td className="py-2 px-3 font-mono-tabular text-neutral-400">
                       {job.jobType} ({job.adapterKey})
+                    </td>
+                    <td className="py-2 px-3 font-mono-tabular text-[11px] text-neutral-400">
+                      {job.summary?.requestedRange
+                        ? `Sol: #${job.summary.requestedRange.startContest}–#${job.summary.requestedRange.endContest}`
+                        : `Tot: ${job.totalItems}`}
+                      {job.checkpointState?.nextContestNumber != null
+                        ? ` · Próx: #${job.checkpointState.nextContestNumber}`
+                        : ''}
                     </td>
                     <td className="py-2 px-3 font-mono-tabular text-neutral-200">{job.status}</td>
                     <td className="py-2 px-3 text-right font-mono-tabular text-neutral-300">
@@ -1107,7 +1289,7 @@ export const DataCenterPanel: React.FC = () => {
                 ))}
                 {jobs.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="py-4 text-center text-neutral-500">
+                    <td colSpan={7} className="py-4 text-center text-neutral-500">
                       Nenhum job de ingestão executado até o momento.
                     </td>
                   </tr>

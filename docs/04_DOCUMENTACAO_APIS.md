@@ -26,9 +26,9 @@ Códigos padronizados: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED / INVALID_TOKEN
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | Pública | Status da API, etapa atual, axioma e saúde do motor Python/Gemini |
 | `GET` | `/api/docs/openapi.json` | Pública | Documento OpenAPI 3.1 completo |
-| `GET` | `/api/lotteries` | Pública | Lista modalidades e eventos especiais vinculados (filtro `?status=`) |
-| `GET` | `/api/lotteries/:id` | Pública | Detalhes de modalidade e versões de regras (suporta `?referenceDate=`) |
-| `GET` | `/api/contests` | Pública | Lista paginada (`page`, `limit`, `lotteryId`, `contestNumber`) com dezenas e proveniência |
+| `GET` | `/api/lotteries` | Pública | Lista modalidades, `tariffVersions` separadas e eventos especiais vinculados (filtro `?status=`) |
+| `GET` | `/api/lotteries/:id` | Pública | Detalhes de modalidade, versões estruturais e tarifárias vigentes (`?referenceDate=`) |
+| `GET` | `/api/contests` | Pública | Lista paginada (`page`, `limit`, `lotteryId`, `contestNumber`) com `statusBreakdown` (elegíveis vs excluídos) |
 | `GET` | `/api/contests/:id` | Pública | Detalhes completos do concurso, `drawnNumbers`, `prizeTiers`, hash bruto e origem |
 
 ### Motor Matemático e Laboratório de Combinações (Etapas 2–3)
@@ -47,12 +47,12 @@ Códigos padronizados: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED / INVALID_TOKEN
 ### Estatística Descritiva Histórica (Etapa 4)
 | Método | Rota | Autenticação | Descrição |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/statistics/:lotteryId` | Pública (Opcional JWT para `saveToHistory`) | Visão consolidada descritiva via Python + cache versionado |
+| `GET` | `/api/statistics/:lotteryId` | Pública (Opcional JWT para `saveToHistory`) | Visão consolidada descritiva apenas sobre concursos elegíveis (`valid`, `warning`, `rectified` + `ruleVersionId`), com `dataset_status_breakdown` |
 | `GET` | `/api/statistics/:lotteryId/frequencies` | Pública (Opcional JWT) | Frequências absolutas/relativas e teste Qui-Quadrado |
 | `GET` | `/api/statistics/:lotteryId/intervals` | Pública (Opcional JWT) | Atrasos, recência e intervalos entre ocorrências |
 | `GET` | `/api/statistics/:lotteryId/distributions` | Pública (Opcional JWT) | Paridade, soma, amplitude, décadas, consecutivos e terminações |
 | `GET` | `/api/statistics/:lotteryId/cooccurrences` | Pública (Opcional JWT) | Pares, trincas e associações de dezena foco (`focusNumber`) |
-| `POST` | `/api/statistics/:lotteryId/compare-periods` | Pública (Opcional JWT) | Comparação descritiva entre 2 e 4 recortes históricos |
+| `POST` | `/api/statistics/:lotteryId/compare-periods` | Pública (Opcional JWT) | Comparação descritiva entre 2 e 4 recortes históricos (allowlist estrita) |
 
 ### Usuários e Administração / Central de Dados (RBAC)
 | Método | Rota | Autenticação | Descrição |
@@ -60,17 +60,19 @@ Códigos padronizados: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED / INVALID_TOKEN
 | `GET/PATCH` | `/api/users/profile` | Bearer JWT | Perfil sincronizado em `users` e contadores de atividade |
 | `GET` | `/api/users/:userId/profile` | Bearer JWT | Consulta isolada do próprio perfil (`403` para outro ID) |
 | `GET` | `/api/users/analyses` | Bearer JWT | Histórico de análises estatísticas salvas em `analysis_history` |
-| `GET` | `/api/admin/data-sources` | Bearer JWT + Admin | Lista fontes oficiais cadastradas |
+| `GET` | `/api/admin/data-sources` | Bearer JWT + Admin | Lista fontes cadastradas |
 | `GET` | `/api/admin/audit-logs` | Bearer JWT + Admin | Consulta logs administrativos |
-| `GET` | `/api/admin/ingestion/overview` | Bearer JWT + Admin | Inventário histórico por modalidade, datasets e fontes |
-| `GET` | `/api/admin/ingestion/jobs` | Bearer JWT + Admin | Histórico de jobs de ingestão |
+| `GET` | `/api/admin/ingestion/overview` | Bearer JWT + Admin | Inventário histórico por modalidade (elegíveis vs pendentes/divergentes/rejeitados), datasets e fontes |
+| `GET` | `/api/admin/ingestion/jobs` | Bearer JWT + Admin | Histórico de jobs de ingestão, intervalos e checkpoints |
 | `GET` | `/api/admin/ingestion/quality` | Bearer JWT + Admin | Divergências, lacunas e ocorrências de validação |
+| `GET` | `/api/admin/ingestion/pending` | Bearer JWT + Admin | Lista concursos em `pending_validation` aguardando revisão manual |
 | `GET` | `/api/admin/ingestion/revisions` | Bearer JWT + Admin | Histórico de revisões de concursos (`contest_revisions`) |
 | `POST` | `/api/admin/ingestion/preview` | Bearer JWT + Admin | Pré-visualização e detecção de colunas CSV/XLSX |
 | `POST` | `/api/admin/ingestion/import` | Bearer JWT + Admin | Importação transacional em lote de arquivos CSV/XLSX |
-| `POST` | `/api/admin/ingestion/sync` | Bearer JWT + Admin | Sincronização explícita via adaptador oficial CAIXA |
+| `POST` | `/api/admin/ingestion/sync` | Bearer JWT + Admin | Sincronização em lotes via endpoint JSON público do portal CAIXA (`skipExisting`, `autoDrainBatches`, `maxBatchSize`) |
 | `POST` | `/api/admin/ingestion/jobs/:id/pause` | Bearer JWT + Admin | Pausa job em execução |
-| `POST` | `/api/admin/ingestion/jobs/:id/resume` | Bearer JWT + Admin | Retoma job pausado a partir do `checkpoint_state` |
+| `POST` | `/api/admin/ingestion/jobs/:id/resume` | Bearer JWT + Admin | Retoma job pausado a partir do `checkpoint_state.nextContestNumber` |
+| `POST` | `/api/admin/ingestion/contests/:id/review-pending` | Bearer JWT + Admin | Aprova (`approve_valid` / `approve_warning` exigindo fonte e regra histórica) ou rejeita (`reject`) concurso `pending_validation` |
 | `POST` | `/api/admin/ingestion/issues/:id/resolve` | Bearer JWT + Admin | Resolve divergência (`keep_existing`, `rectify_with_incoming`, `ignore`) |
 
 ## Endpoints Planejados (Retornam `501 NOT_IMPLEMENTED`)

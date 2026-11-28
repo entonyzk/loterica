@@ -126,9 +126,22 @@ export interface FocusAssociationItem {
   expected_theoretical_count: number;
 }
 
+export interface DatasetStatusBreakdown {
+  totalStoredCount: number;
+  eligibleCount: number;
+  excludedCount: number;
+  validCount: number;
+  warningCount: number;
+  rectifiedCount: number;
+  divergentCount: number;
+  pendingValidationCount: number;
+  rejectedCount: number;
+}
+
 export interface StatisticsOverviewResponse {
   hasData: boolean;
   cacheHit: boolean;
+  dataset_status_breakdown?: DatasetStatusBreakdown | null;
   lottery?: {
     id: number;
     code: string;
@@ -183,6 +196,7 @@ export interface StatisticsOverviewResponse {
 
 export interface ComparePeriodsResponse {
   cacheHit: boolean;
+  dataset_status_breakdown?: DatasetStatusBreakdown | null;
   lottery_code: string;
   periods: Array<{
     label: string;

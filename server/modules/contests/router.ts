@@ -88,11 +88,43 @@ contestsRouter.get('/', validateQuery(listContestsSchema), async (req, res) => {
       numbers: (numsMap.get(r.id) ?? []).sort((a, b) => a - b),
     }));
 
+    const allMatchingStatuses = await db
+      .select({
+        validationStatus: contests.validationStatus,
+        ruleVersionId: contests.ruleVersionId,
+      })
+      .from(contests)
+      .where(whereClause);
+
+    const statusBreakdown = {
+      totalStored: allMatchingStatuses.length,
+      validCount: allMatchingStatuses.filter((r) => r.validationStatus === 'valid').length,
+      warningCount: allMatchingStatuses.filter((r) => r.validationStatus === 'warning').length,
+      rectifiedCount: allMatchingStatuses.filter((r) => r.validationStatus === 'rectified').length,
+      divergentCount: allMatchingStatuses.filter((r) => r.validationStatus === 'divergent').length,
+      pendingValidationCount: allMatchingStatuses.filter(
+        (r) => r.validationStatus === 'pending_validation'
+      ).length,
+      rejectedCount: allMatchingStatuses.filter(
+        (r) => r.validationStatus === 'rejected' || r.validationStatus === 'invalid'
+      ).length,
+      eligibleCount: allMatchingStatuses.filter(
+        (r) =>
+          (r.validationStatus === 'valid' ||
+            r.validationStatus === 'warning' ||
+            r.validationStatus === 'rectified') &&
+          r.ruleVersionId !== null
+      ).length,
+    };
+
     return res.json({
-      hasVerifiedSourceData: totalCount > 0,
+      hasVerifiedSourceData: statusBreakdown.eligibleCount > 0,
+      statusBreakdown,
       notice:
-        totalCount === 0
-          ? 'Nenhum concurso oficial ingerido até o momento. Utilize a Central de Dados (Admin) para importar arquivos CSV/XLSX ou sincronizar fontes oficiais.'
+        statusBreakdown.eligibleCount === 0
+          ? statusBreakdown.totalStored > 0
+            ? `Existem ${statusBreakdown.totalStored} concurso(s) armazenados aguardando validação/revisão ou marcados como divergentes/rejeitados. Nenhum concurso aprovado elegível até o momento.`
+            : 'Nenhum concurso oficial ingerido até o momento. Utilize a Central de Dados (Admin) para importar arquivos CSV/XLSX ou sincronizar fontes oficiais.'
           : null,
       total: totalCount,
       page: query.page,

@@ -91,3 +91,46 @@ export function selectActiveVerifiedRuleVersion<T extends TemporalRuleCandidate>
 
   return sorted[0] ?? null;
 }
+
+export interface TemporalTariffCandidate {
+  id: number;
+  versionNumber: number;
+  simpleBetPriceCents: number | null;
+  isVerified: boolean;
+  validFrom: Date | string;
+  validTo: Date | string | null;
+}
+
+export function selectActiveTariffVersion<T extends TemporalTariffCandidate>(
+  tariffs: readonly T[],
+  referenceDate: Date = new Date(),
+  options: { requireVerified?: boolean } = {}
+): T | null {
+  const refMs = referenceDate.getTime();
+  if (!Number.isFinite(refMs)) return null;
+
+  const effective = tariffs.filter((tariff) => {
+    if (options.requireVerified && (!tariff.isVerified || tariff.simpleBetPriceCents === null)) {
+      return false;
+    }
+    const fromMs = toTimestampMs(tariff.validFrom);
+    if (!Number.isFinite(fromMs) || fromMs > refMs) return false;
+    if (tariff.validTo !== null && tariff.validTo !== undefined) {
+      const toMs = toTimestampMs(tariff.validTo);
+      if (!Number.isFinite(toMs) || toMs <= refMs) return false;
+    }
+    return true;
+  });
+
+  if (effective.length === 0) return null;
+
+  const sorted = [...effective].sort((a, b) => {
+    const fromDiff = toTimestampMs(b.validFrom) - toTimestampMs(a.validFrom);
+    if (fromDiff !== 0) return fromDiff;
+    if (b.versionNumber !== a.versionNumber) return b.versionNumber - a.versionNumber;
+    return b.id - a.id;
+  });
+
+  return sorted[0] ?? null;
+}
+

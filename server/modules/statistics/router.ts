@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
@@ -15,6 +15,10 @@ import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
 import { selectActiveVerifiedRuleVersion } from '../../../src/modules/probabilities/rule-validity.ts';
 import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody, validateQuery } from '../../middleware/validate.ts';
+import {
+  ELIGIBLE_STATISTICS_VALIDATION_STATUSES,
+  isEligibleStatisticsValidationStatus,
+} from '../ingestion/validator.ts';
 import { MathEngineError } from '../math-bridge/client.ts';
 import { statisticsCache } from './cache.ts';
 import {
@@ -130,29 +134,68 @@ interface PeriodFilter {
   endDate?: string;
 }
 
+export interface DatasetStatusBreakdown {
+  totalStoredCount: number;
+  eligibleCount: number;
+  excludedCount: number;
+  validCount: number;
+  warningCount: number;
+  rectifiedCount: number;
+  divergentCount: number;
+  pendingValidationCount: number;
+  rejectedCount: number;
+}
+
 async function fetchValidatedContestsForPeriod(
   lotteryId: number,
-  filter: PeriodFilter
+  filter: PeriodFilter,
+  expectedDrawnCount: number
 ): Promise<{
   periodLabel: string;
   contests: PythonStatisticsContestInput[];
   totalAvailable: number;
   sourceSummary: Record<string, number>;
+  datasetBreakdown: DatasetStatusBreakdown;
 }> {
-  const allValidCountRows = await db
-    .select({ id: contests.id })
+  const allLotteryRows = await db
+    .select({
+      id: contests.id,
+      validationStatus: contests.validationStatus,
+      ruleVersionId: contests.ruleVersionId,
+    })
     .from(contests)
-    .where(
-      and(
-        eq(contests.lotteryTypeId, lotteryId),
-        ne(contests.validationStatus, 'divergent')
-      )
-    );
-  const totalAvailable = allValidCountRows.length;
+    .where(eq(contests.lotteryTypeId, lotteryId));
+
+  const validCount = allLotteryRows.filter((c) => c.validationStatus === 'valid').length;
+  const warningCount = allLotteryRows.filter((c) => c.validationStatus === 'warning').length;
+  const rectifiedCount = allLotteryRows.filter((c) => c.validationStatus === 'rectified').length;
+  const divergentCount = allLotteryRows.filter((c) => c.validationStatus === 'divergent').length;
+  const pendingValidationCount = allLotteryRows.filter(
+    (c) => c.validationStatus === 'pending_validation'
+  ).length;
+  const rejectedCount = allLotteryRows.filter(
+    (c) => c.validationStatus === 'rejected' || c.validationStatus === 'invalid'
+  ).length;
+  const eligibleRows = allLotteryRows.filter(
+    (c) => isEligibleStatisticsValidationStatus(c.validationStatus) && c.ruleVersionId !== null
+  );
+  const totalAvailable = eligibleRows.length;
+  const datasetBreakdown: DatasetStatusBreakdown = {
+    totalStoredCount: allLotteryRows.length,
+    eligibleCount: eligibleRows.length,
+    excludedCount: allLotteryRows.length - eligibleRows.length,
+    validCount,
+    warningCount,
+    rectifiedCount,
+    divergentCount,
+    pendingValidationCount,
+    rejectedCount,
+  };
 
   const conditions = [
     eq(contests.lotteryTypeId, lotteryId),
-    ne(contests.validationStatus, 'divergent'),
+    inArray(contests.validationStatus, [...ELIGIBLE_STATISTICS_VALIDATION_STATUSES]),
+    isNotNull(contests.ruleVersionId),
   ];
 
   let periodLabel = 'Histórico completo';
@@ -216,7 +259,13 @@ async function fetchValidatedContestsForPeriod(
       periodLabel,
       contests: [],
       totalAvailable,
-      sourceSummary: {},
+      sourceSummary: {
+        excludedCount: datasetBreakdown.excludedCount,
+        pendingValidationCount: datasetBreakdown.pendingValidationCount,
+        divergentCount: datasetBreakdown.divergentCount,
+        rejectedCount: datasetBreakdown.rejectedCount,
+      },
+      datasetBreakdown,
     };
   }
 
@@ -236,24 +285,35 @@ async function fetchValidatedContestsForPeriod(
     numsMap.set(row.contestId, list);
   }
 
-  const sourceSummary: Record<string, number> = {};
-  const mapped: PythonStatisticsContestInput[] = selectedRows.map((c) => {
+  const sourceSummary: Record<string, number> = {
+    excludedCount: datasetBreakdown.excludedCount,
+    pendingValidationCount: datasetBreakdown.pendingValidationCount,
+    divergentCount: datasetBreakdown.divergentCount,
+    rejectedCount: datasetBreakdown.rejectedCount,
+  };
+  const mapped: PythonStatisticsContestInput[] = [];
+  for (const c of selectedRows) {
+    const nums = (numsMap.get(c.id) ?? []).sort((a, b) => a - b);
+    if (nums.length !== expectedDrawnCount) {
+      continue;
+    }
     const sName = c.sourceName ?? 'Fonte oficial registrada';
     sourceSummary[sName] = (sourceSummary[sName] ?? 0) + 1;
-    return {
+    mapped.push({
       contest_number: c.contestNumber,
       draw_date: c.drawDate ? c.drawDate.toISOString() : null,
-      numbers: (numsMap.get(c.id) ?? []).sort((a, b) => a - b),
+      numbers: nums,
       validation_status: c.validationStatus,
       source_name: sName,
-    };
-  });
+    });
+  }
 
   return {
     periodLabel,
     contests: mapped,
     totalAvailable,
     sourceSummary,
+    datasetBreakdown,
   };
 }
 
@@ -263,10 +323,14 @@ function buildEmptyStatisticsResponse(params: {
   totalAvailable: number;
   datasetVersion: string | null;
   lastUpdatedAt: string | null;
+  datasetBreakdown: DatasetStatusBreakdown;
+  missingContestsCount: number;
 }) {
+  const hasExcludedOnly = params.datasetBreakdown.excludedCount > 0;
   return {
     hasData: false,
     cacheHit: false,
+    dataset_status_breakdown: params.datasetBreakdown,
     metadata: {
       lottery_code: params.lotteryCode,
       period_label: params.periodLabel,
@@ -276,15 +340,21 @@ function buildEmptyStatisticsResponse(params: {
       last_contest: null,
       first_draw_date: null,
       last_draw_date: null,
-      missing_contests_count: 0,
+      missing_contests_count: params.missingContestsCount,
       dataset_version: params.datasetVersion,
       last_updated_at: params.lastUpdatedAt,
-      source_summary: {},
+      source_summary: {
+        excludedCount: params.datasetBreakdown.excludedCount,
+        pendingValidationCount: params.datasetBreakdown.pendingValidationCount,
+        divergentCount: params.datasetBreakdown.divergentCount,
+        rejectedCount: params.datasetBreakdown.rejectedCount,
+      },
       validation_status_summary: {},
       is_empty_sample: true,
-      is_partial_sample: false,
-      partial_sample_warning:
-        'Nenhum concurso oficial ingerido no PostgreSQL para este recorte. Importe resultados via Central de Dados para habilitar estatísticas descritivas.',
+      is_partial_sample: hasExcludedOnly || params.missingContestsCount > 0,
+      partial_sample_warning: hasExcludedOnly
+        ? `Existem ${params.datasetBreakdown.excludedCount} registro(s) armazenados em estados não elegíveis (pendentes=${params.datasetBreakdown.pendingValidationCount}, divergentes=${params.datasetBreakdown.divergentCount}, rejeitados=${params.datasetBreakdown.rejectedCount}), mas nenhum concurso aprovado (valid/warning/rectified) no recorte.`
+        : 'Nenhum concurso oficial aprovado ingerido no PostgreSQL para este recorte. Importe resultados via Central de Dados para habilitar estatísticas descritivas.',
       execution_source: 'postgresql_empty_sample',
       sci_stack_active: false,
       axiom_notice:
@@ -345,7 +415,11 @@ async function executeStatisticsRoute(
     return { ...cached, cacheHit: true };
   }
 
-  const fetched = await fetchValidatedContestsForPeriod(lottery.id, query);
+  const fetched = await fetchValidatedContestsForPeriod(
+    lottery.id,
+    query,
+    activeRule.drawnNumbersCount!
+  );
   const lastUpdatedAt = latestDataset?.createdAt
     ? new Date(latestDataset.createdAt).toISOString()
     : null;
@@ -357,6 +431,8 @@ async function executeStatisticsRoute(
       totalAvailable: fetched.totalAvailable,
       datasetVersion: latestDataset?.versionTag ?? null,
       lastUpdatedAt,
+      datasetBreakdown: fetched.datasetBreakdown,
+      missingContestsCount: latestDataset?.missingContestsCount ?? 0,
     });
   }
 
@@ -398,6 +474,7 @@ async function executeStatisticsRoute(
   const finalResponse = {
     hasData: fetched.contests.length > 0,
     cacheHit: false,
+    dataset_status_breakdown: fetched.datasetBreakdown,
     lottery: {
       id: lottery.id,
       code: lottery.code,
@@ -554,10 +631,15 @@ statisticsRouter.post(
 
       const periodsData = await Promise.all(
         body.periods.map(async (p) => {
-          const slice = await fetchValidatedContestsForPeriod(lottery.id, p);
+          const slice = await fetchValidatedContestsForPeriod(
+            lottery.id,
+            p,
+            activeRule.drawnNumbersCount!
+          );
           return {
             label: p.label,
             contests: slice.contests,
+            datasetBreakdown: slice.datasetBreakdown,
           };
         })
       );
@@ -569,11 +651,12 @@ statisticsRouter.post(
         drawn_count: activeRule.drawnNumbersCount!,
         dataset_version: latestDataset?.versionTag ?? null,
         last_updated_at: lastUpdatedAt,
-        periods: periodsData,
+        periods: periodsData.map((p) => ({ label: p.label, contests: p.contests })),
       });
 
       const finalResponse = {
         cacheHit: false,
+        dataset_status_breakdown: periodsData[0]?.datasetBreakdown ?? null,
         lottery: {
           id: lottery.id,
           code: lottery.code,

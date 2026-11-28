@@ -77,6 +77,13 @@ export const HistoryView: React.FC = () => {
 
   const [contests, setContests] = useState<ContestRow[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [statusBreakdown, setStatusBreakdown] = useState<{
+    totalStored: number;
+    eligibleCount: number;
+    pendingValidationCount: number;
+    divergentCount: number;
+    rejectedCount: number;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -118,6 +125,7 @@ export const HistoryView: React.FC = () => {
         if (!active) return;
         setContests(data.items ?? []);
         setNotice(data.notice ?? null);
+        setStatusBreakdown(data.statusBreakdown ?? null);
         setTotalContests(data.total ?? 0);
         setTotalPages(data.totalPages ?? 1);
       } catch (err) {
@@ -196,6 +204,14 @@ export const HistoryView: React.FC = () => {
             <h2 className="font-display text-base font-semibold text-[#F1F2F4]">
               Concursos Registrados ({totalContests})
             </h2>
+            {statusBreakdown && statusBreakdown.totalStored > 0 && (
+              <p className="mt-1 text-xs text-neutral-400">
+                Elegíveis p/ estatística: <span className="font-mono-tabular text-[#E5C158]">{statusBreakdown.eligibleCount}</span>
+                {' '}· Pendentes: <span className="font-mono-tabular">{statusBreakdown.pendingValidationCount}</span>
+                {' '}· Divergentes: <span className="font-mono-tabular">{statusBreakdown.divergentCount}</span>
+                {' '}· Rejeitados: <span className="font-mono-tabular">{statusBreakdown.rejectedCount}</span>
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">

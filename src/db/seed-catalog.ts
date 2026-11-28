@@ -1,6 +1,12 @@
 import { and, eq } from 'drizzle-orm';
 import { db } from './index.ts';
-import { dataSources, lotteryRuleVersions, lotteryTypes, specialEvents } from './schema.ts';
+import {
+  dataSources,
+  lotteryRuleVersions,
+  lotteryTariffVersions,
+  lotteryTypes,
+  specialEvents,
+} from './schema.ts';
 
 export interface VerifiedSeedPrizeTier {
   hits: number;
@@ -10,10 +16,11 @@ export interface VerifiedSeedPrizeTier {
 }
 
 /**
- * Catálogo oficial estruturado da plataforma LOTUS AI (Etapa 2).
+ * Catálogo oficial estruturado da plataforma LOTUS AI (Etapas 2 e 4).
  * - Mega-Sena e Lotofácil possuem versões oficiais verificadas da Caixa Econômica Federal
  *   armazenadas em `lottery_rule_versions` com fonte documental, faixas de premiação,
- *   preço oficial da aposta simples, data de atualização e vigência temporal.
+ *   vigência temporal completa desde os lançamentos (11/03/1996 e 29/09/2003) e separação entre
+ *   regras estruturais de sorteio e tarifas comerciais (`lottery_tariff_versions`).
  * - Demais modalidades permanecem como `awaiting_rules` com arquitetura preparada em `mathModelType`,
  *   sem regras ou preços inventados.
  */
@@ -22,7 +29,7 @@ export const INITIAL_LOTTERY_CATALOG = [
     code: 'mega-sena',
     name: 'Mega-Sena',
     description:
-      'Modalidade principal de 60 dezenas (01 a 60) com sorteio de 6 números e apostas de 6 a 20 dezenas. Regras oficiais Caixa verificadas.',
+      'Modalidade principal de 60 dezenas (01 a 60) com sorteio de 6 números e apostas de 6 a 20 dezenas (6 a 15 entre 1996 e out/2022). Regras oficiais Caixa verificadas.',
     status: 'active',
     preparedModelType: 'hypergeometric_single_group',
     verifiedRulesLoaded: true,
@@ -31,7 +38,7 @@ export const INITIAL_LOTTERY_CATALOG = [
     code: 'lotofacil',
     name: 'Lotofácil',
     description:
-      'Modalidade de 25 dezenas (01 a 25) com sorteio de 15 números e apostas de 15 a 20 dezenas. Regras oficiais Caixa verificadas.',
+      'Modalidade de 25 dezenas (01 a 25) com sorteio de 15 números e apostas de 15 a 20 dezenas (15 a 18 entre 2003 e ago/2020). Regras oficiais Caixa verificadas.',
     status: 'active',
     preparedModelType: 'hypergeometric_single_group',
     verifiedRulesLoaded: true,
@@ -110,9 +117,10 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
   numberUniverseMax: number;
   drawnNumbersCount: number;
   mathModelType: string;
-  simpleBetPriceCents: number;
-  priceUpdatedAt: Date;
-  priceSource: string;
+  ruleScope: 'structural' | 'structural_and_tariff';
+  simpleBetPriceCents: number | null;
+  priceUpdatedAt: Date | null;
+  priceSource: string | null;
   prizeTiersConfig: VerifiedSeedPrizeTier[];
   contestStructure: Record<string, unknown>;
   specialRules: Record<string, unknown>;
@@ -124,6 +132,84 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
 }> = [
   {
     lotteryCode: 'mega-sena',
+    versionNumber: 3,
+    minNumbersToChoose: 6,
+    maxNumbersToChoose: 15,
+    numberUniverseMin: 1,
+    numberUniverseMax: 60,
+    drawnNumbersCount: 6,
+    mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural',
+    simpleBetPriceCents: null,
+    priceUpdatedAt: null,
+    priceSource:
+      'Regra estrutural histórica verificada desde o Concurso 1 (11/03/1996); tarifas comerciais anteriores a nov/2019 rastreadas em `lottery_tariff_versions` como aguardando verificação documental.',
+    prizeTiersConfig: [
+      { hits: 6, tierName: 'Sena', tierOrder: 1, isMainPrize: true },
+      { hits: 5, tierName: 'Quina', tierOrder: 2, isMainPrize: false },
+      { hits: 4, tierName: 'Quadra', tierOrder: 3, isMainPrize: false },
+    ],
+    contestStructure: {
+      modelType: 'hypergeometric_single_group',
+      groupsCount: 1,
+      extractionsPerContest: 1,
+      isPositional: false,
+      supportsMultipleBet: true,
+      hasExtraFields: false,
+      specialEvents: ['mega_da_virada'],
+    },
+    specialRules: {
+      historicalScope: 'Concurso 1 (11/03/1996) até 31/10/2022 — apostas de 6 a 15 dezenas no universo 01..60.',
+      tariffSeparation: 'Regra estritamente estrutural; tarifas históricas consultadas separadamente.',
+    },
+    validFrom: new Date('1996-03-11T00:00:00.000Z'),
+    validTo: new Date('2022-11-01T00:00:00.000Z'),
+    officialSource:
+      'Caixa Econômica Federal — Mega-Sena (Estrutura histórica verificada desde o Concurso 1 de 11/03/1996 até 31/10/2022)',
+    isVerified: true,
+    isLocked: true,
+  },
+  {
+    lotteryCode: 'mega-sena',
+    versionNumber: 4,
+    minNumbersToChoose: 6,
+    maxNumbersToChoose: 20,
+    numberUniverseMin: 1,
+    numberUniverseMax: 60,
+    drawnNumbersCount: 6,
+    mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural_and_tariff',
+    simpleBetPriceCents: 450,
+    priceUpdatedAt: new Date('2019-11-10T00:00:00.000Z'),
+    priceSource:
+      'Portaria SECAP/ME nº 8.061/2019 (aposta simples R$ 4,50 vigente até 29/04/2023)',
+    prizeTiersConfig: [
+      { hits: 6, tierName: 'Sena', tierOrder: 1, isMainPrize: true },
+      { hits: 5, tierName: 'Quina', tierOrder: 2, isMainPrize: false },
+      { hits: 4, tierName: 'Quadra', tierOrder: 3, isMainPrize: false },
+    ],
+    contestStructure: {
+      modelType: 'hypergeometric_single_group',
+      groupsCount: 1,
+      extractionsPerContest: 1,
+      isPositional: false,
+      supportsMultipleBet: true,
+      hasExtraFields: false,
+      specialEvents: ['mega_da_virada'],
+    },
+    specialRules: {
+      historicalScope: 'Ampliação oficial do limite de aposta múltipla para 6 a 20 dezenas (01/11/2022 a 29/04/2023).',
+      multipleBetCostRule: 'C(m, 6) * simpleBetPriceCents',
+    },
+    validFrom: new Date('2022-11-01T00:00:00.000Z'),
+    validTo: new Date('2023-04-30T00:00:00.000Z'),
+    officialSource:
+      'Caixa Econômica Federal / Portaria SEAE/ME nº 8.427/2022 (Ampliação de 6 a 20 dezenas a partir de 01/11/2022)',
+    isVerified: true,
+    isLocked: true,
+  },
+  {
+    lotteryCode: 'mega-sena',
     versionNumber: 1,
     minNumbersToChoose: 6,
     maxNumbersToChoose: 20,
@@ -131,6 +217,7 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
     numberUniverseMax: 60,
     drawnNumbersCount: 6,
     mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural_and_tariff',
     simpleBetPriceCents: 500,
     priceUpdatedAt: new Date('2023-04-30T00:00:00.000Z'),
     priceSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx (Tabela oficial Caixa abr/2023 a jul/2025)',
@@ -168,6 +255,7 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
     numberUniverseMax: 60,
     drawnNumbersCount: 6,
     mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural_and_tariff',
     simpleBetPriceCents: 600,
     priceUpdatedAt: new Date('2025-07-10T00:00:00.000Z'),
     priceSource:
@@ -199,6 +287,88 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
   },
   {
     lotteryCode: 'lotofacil',
+    versionNumber: 3,
+    minNumbersToChoose: 15,
+    maxNumbersToChoose: 18,
+    numberUniverseMin: 1,
+    numberUniverseMax: 25,
+    drawnNumbersCount: 15,
+    mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural',
+    simpleBetPriceCents: null,
+    priceUpdatedAt: null,
+    priceSource:
+      'Regra estrutural histórica verificada desde o Concurso 1 (29/09/2003); tarifas anteriores a nov/2019 rastreadas separadamente em `lottery_tariff_versions`.',
+    prizeTiersConfig: [
+      { hits: 15, tierName: '15 acertos', tierOrder: 1, isMainPrize: true },
+      { hits: 14, tierName: '14 acertos', tierOrder: 2, isMainPrize: false },
+      { hits: 13, tierName: '13 acertos', tierOrder: 3, isMainPrize: false },
+      { hits: 12, tierName: '12 acertos', tierOrder: 4, isMainPrize: false },
+      { hits: 11, tierName: '11 acertos', tierOrder: 5, isMainPrize: false },
+    ],
+    contestStructure: {
+      modelType: 'hypergeometric_single_group',
+      groupsCount: 1,
+      extractionsPerContest: 1,
+      isPositional: false,
+      supportsMultipleBet: true,
+      hasExtraFields: false,
+      specialEvents: ['lotofacil_independencia'],
+    },
+    specialRules: {
+      historicalScope: 'Concurso 1 (29/09/2003) até 09/08/2020 — apostas de 15 a 18 dezenas no universo 01..25.',
+      tariffSeparation: 'Regra estritamente estrutural; tarifas históricas consultadas separadamente.',
+    },
+    validFrom: new Date('2003-09-29T00:00:00.000Z'),
+    validTo: new Date('2020-08-10T00:00:00.000Z'),
+    officialSource:
+      'Caixa Econômica Federal — Lotofácil (Estrutura histórica verificada desde o Concurso 1 de 29/09/2003 até 09/08/2020)',
+    isVerified: true,
+    isLocked: true,
+  },
+  {
+    lotteryCode: 'lotofacil',
+    versionNumber: 4,
+    minNumbersToChoose: 15,
+    maxNumbersToChoose: 20,
+    numberUniverseMin: 1,
+    numberUniverseMax: 25,
+    drawnNumbersCount: 15,
+    mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural_and_tariff',
+    simpleBetPriceCents: 250,
+    priceUpdatedAt: new Date('2019-11-10T00:00:00.000Z'),
+    priceSource:
+      'Portaria SECAP/ME nº 8.061/2019 (aposta simples R$ 2,50 vigente até 29/04/2023)',
+    prizeTiersConfig: [
+      { hits: 15, tierName: '15 acertos', tierOrder: 1, isMainPrize: true },
+      { hits: 14, tierName: '14 acertos', tierOrder: 2, isMainPrize: false },
+      { hits: 13, tierName: '13 acertos', tierOrder: 3, isMainPrize: false },
+      { hits: 12, tierName: '12 acertos', tierOrder: 4, isMainPrize: false },
+      { hits: 11, tierName: '11 acertos', tierOrder: 5, isMainPrize: false },
+    ],
+    contestStructure: {
+      modelType: 'hypergeometric_single_group',
+      groupsCount: 1,
+      extractionsPerContest: 1,
+      isPositional: false,
+      supportsMultipleBet: true,
+      hasExtraFields: false,
+      specialEvents: ['lotofacil_independencia'],
+    },
+    specialRules: {
+      historicalScope: 'Ampliação oficial de 15 a 20 dezenas por aposta (10/08/2020 a 29/04/2023).',
+      multipleBetCostRule: 'C(m, 15) * simpleBetPriceCents',
+    },
+    validFrom: new Date('2020-08-10T00:00:00.000Z'),
+    validTo: new Date('2023-04-30T00:00:00.000Z'),
+    officialSource:
+      'Caixa Econômica Federal — Lotofácil (Ampliação oficial de 15 a 20 dezenas a partir de 10/08/2020)',
+    isVerified: true,
+    isLocked: true,
+  },
+  {
+    lotteryCode: 'lotofacil',
     versionNumber: 1,
     minNumbersToChoose: 15,
     maxNumbersToChoose: 20,
@@ -206,6 +376,7 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
     numberUniverseMax: 25,
     drawnNumbersCount: 15,
     mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural_and_tariff',
     simpleBetPriceCents: 300,
     priceUpdatedAt: new Date('2023-04-30T00:00:00.000Z'),
     priceSource:
@@ -246,6 +417,7 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
     numberUniverseMax: 25,
     drawnNumbersCount: 15,
     mathModelType: 'hypergeometric_single_group',
+    ruleScope: 'structural_and_tariff',
     simpleBetPriceCents: 350,
     priceUpdatedAt: new Date('2025-07-09T00:00:00.000Z'),
     priceSource:
@@ -276,6 +448,107 @@ export const VERIFIED_RULE_VERSIONS_SEED: Array<{
       'Caixa Econômica Federal — Loterias Caixa (Lotofácil, captação vigente desde 09/07/2025)',
     isVerified: true,
     isLocked: false,
+  },
+];
+
+export const VERIFIED_TARIFF_VERSIONS_SEED: Array<{
+  lotteryCode: 'mega-sena' | 'lotofacil';
+  versionNumber: number;
+  simpleBetPriceCents: number | null;
+  validFrom: Date;
+  validTo: Date | null;
+  officialSource: string;
+  sourceUrl: string | null;
+  isVerified: boolean;
+  notes: string;
+}> = [
+  {
+    lotteryCode: 'mega-sena',
+    versionNumber: 1,
+    simpleBetPriceCents: null,
+    validFrom: new Date('1996-03-11T00:00:00.000Z'),
+    validTo: new Date('2019-11-10T00:00:00.000Z'),
+    officialSource: 'Período pré-Portaria SECAP/ME nº 8.061/2019 — tarifas históricas não cadastradas sem comprovação documental completa',
+    sourceUrl: null,
+    isVerified: false,
+    notes: 'Regras estruturais de sorteio (01..60, 6 sorteadas) permanecem verificadas sem atribuir tarifas não documentadas.',
+  },
+  {
+    lotteryCode: 'mega-sena',
+    versionNumber: 2,
+    simpleBetPriceCents: 450,
+    validFrom: new Date('2019-11-10T00:00:00.000Z'),
+    validTo: new Date('2023-04-30T00:00:00.000Z'),
+    officialSource: 'Portaria SECAP/ME nº 8.061/2019 — R$ 4,50',
+    sourceUrl: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
+    isVerified: true,
+    notes: 'Tarifa oficial vigente de 10/11/2019 até 29/04/2023.',
+  },
+  {
+    lotteryCode: 'mega-sena',
+    versionNumber: 3,
+    simpleBetPriceCents: 500,
+    validFrom: new Date('2023-04-30T00:00:00.000Z'),
+    validTo: new Date('2025-07-10T00:00:00.000Z'),
+    officialSource: 'Caixa Econômica Federal — R$ 5,00 (abr/2023 a jul/2025)',
+    sourceUrl: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
+    isVerified: true,
+    notes: 'Tarifa oficial vigente de 30/04/2023 até 09/07/2025.',
+  },
+  {
+    lotteryCode: 'mega-sena',
+    versionNumber: 4,
+    simpleBetPriceCents: 600,
+    validFrom: new Date('2025-07-10T00:00:00.000Z'),
+    validTo: null,
+    officialSource: 'Caixa Econômica Federal — R$ 6,00 (Concurso 2887+)',
+    sourceUrl: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
+    isVerified: true,
+    notes: 'Tarifa oficial vigente desde 10/07/2025.',
+  },
+  {
+    lotteryCode: 'lotofacil',
+    versionNumber: 1,
+    simpleBetPriceCents: null,
+    validFrom: new Date('2003-09-29T00:00:00.000Z'),
+    validTo: new Date('2019-11-10T00:00:00.000Z'),
+    officialSource: 'Período pré-Portaria SECAP/ME nº 8.061/2019 — tarifas históricas não cadastradas sem comprovação documental completa',
+    sourceUrl: null,
+    isVerified: false,
+    notes: 'Regras estruturais de sorteio (01..25, 15 sorteadas) permanecem verificadas sem atribuir tarifas não documentadas.',
+  },
+  {
+    lotteryCode: 'lotofacil',
+    versionNumber: 2,
+    simpleBetPriceCents: 250,
+    validFrom: new Date('2019-11-10T00:00:00.000Z'),
+    validTo: new Date('2023-04-30T00:00:00.000Z'),
+    officialSource: 'Portaria SECAP/ME nº 8.061/2019 — R$ 2,50',
+    sourceUrl: 'https://loterias.caixa.gov.br/Paginas/Lotofacil.aspx',
+    isVerified: true,
+    notes: 'Tarifa oficial vigente de 10/11/2019 até 29/04/2023.',
+  },
+  {
+    lotteryCode: 'lotofacil',
+    versionNumber: 3,
+    simpleBetPriceCents: 300,
+    validFrom: new Date('2023-04-30T00:00:00.000Z'),
+    validTo: new Date('2025-07-09T00:00:00.000Z'),
+    officialSource: 'Caixa Econômica Federal — R$ 3,00 (abr/2023 a jul/2025)',
+    sourceUrl: 'https://loterias.caixa.gov.br/Paginas/Lotofacil.aspx',
+    isVerified: true,
+    notes: 'Tarifa oficial vigente de 30/04/2023 até 08/07/2025.',
+  },
+  {
+    lotteryCode: 'lotofacil',
+    versionNumber: 4,
+    simpleBetPriceCents: 350,
+    validFrom: new Date('2025-07-09T00:00:00.000Z'),
+    validTo: null,
+    officialSource: 'Caixa Econômica Federal — R$ 3,50 (Concurso 3439+)',
+    sourceUrl: 'https://loterias.caixa.gov.br/Paginas/Lotofacil.aspx',
+    isVerified: true,
+    notes: 'Tarifa oficial vigente desde 09/07/2025.',
   },
 ];
 
@@ -419,6 +692,7 @@ export async function ensureInitialCatalogSeeded() {
             numberUniverseMax: rule.numberUniverseMax,
             drawnNumbersCount: rule.drawnNumbersCount,
             mathModelType: rule.mathModelType,
+            ruleScope: rule.ruleScope,
             simpleBetPriceCents: rule.simpleBetPriceCents,
             priceUpdatedAt: rule.priceUpdatedAt,
             priceSource: rule.priceSource,
@@ -442,6 +716,7 @@ export async function ensureInitialCatalogSeeded() {
             numberUniverseMax: rule.numberUniverseMax,
             drawnNumbersCount: rule.drawnNumbersCount,
             mathModelType: rule.mathModelType,
+            ruleScope: rule.ruleScope,
             simpleBetPriceCents: rule.simpleBetPriceCents,
             priceUpdatedAt: rule.priceUpdatedAt,
             priceSource: rule.priceSource,
@@ -454,6 +729,54 @@ export async function ensureInitialCatalogSeeded() {
             isVerified: rule.isVerified,
           })
           .where(eq(lotteryRuleVersions.id, existingRule[0].id));
+      }
+    }
+
+    // Garante versões tarifárias separadas das regras estruturais
+    for (const tariff of VERIFIED_TARIFF_VERSIONS_SEED) {
+      const lotteryRow = codeToRow.get(tariff.lotteryCode);
+      if (!lotteryRow) continue;
+
+      const existingTariff = await db
+        .select({ id: lotteryTariffVersions.id })
+        .from(lotteryTariffVersions)
+        .where(
+          and(
+            eq(lotteryTariffVersions.lotteryTypeId, lotteryRow.id),
+            eq(lotteryTariffVersions.versionNumber, tariff.versionNumber)
+          )
+        )
+        .limit(1);
+
+      if (!existingTariff[0]) {
+        await db
+          .insert(lotteryTariffVersions)
+          .values({
+            lotteryTypeId: lotteryRow.id,
+            versionNumber: tariff.versionNumber,
+            simpleBetPriceCents: tariff.simpleBetPriceCents,
+            currency: 'BRL',
+            validFrom: tariff.validFrom,
+            validTo: tariff.validTo,
+            officialSource: tariff.officialSource,
+            sourceUrl: tariff.sourceUrl,
+            isVerified: tariff.isVerified,
+            notes: tariff.notes,
+          })
+          .onConflictDoNothing();
+      } else {
+        await db
+          .update(lotteryTariffVersions)
+          .set({
+            simpleBetPriceCents: tariff.simpleBetPriceCents,
+            validFrom: tariff.validFrom,
+            validTo: tariff.validTo,
+            officialSource: tariff.officialSource,
+            sourceUrl: tariff.sourceUrl,
+            isVerified: tariff.isVerified,
+            notes: tariff.notes,
+          })
+          .where(eq(lotteryTariffVersions.id, existingTariff[0].id));
       }
     }
 

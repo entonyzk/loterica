@@ -25,10 +25,11 @@ import {
   TabularFileLotteryProvider,
   type TabularParseInput,
 } from './providers/tabular-file-provider.ts';
-import type { NormalizedContestInput, NormalizedPrizeTierInput } from './providers/types.ts';
+import type { NormalizedContestInput, NormalizedPrizeTierInput, ProviderFetchResult } from './providers/types.ts';
 import {
   computeContestContentHash,
   detectContestNumberGaps,
+  isEligibleStatisticsValidationStatus,
   validateNormalizedContestAgainstRules,
 } from './validator.ts';
 
@@ -50,6 +51,12 @@ export interface IngestBatchParams {
   maxItemsPerExecution?: number;
   existingJobId?: number;
   checkpointExtra?: Record<string, unknown>;
+  totalItemsOverride?: number;
+  forcePaused?: boolean;
+  replaceCheckpoint?: Record<string, unknown> | null;
+  summaryExtra?: Record<string, unknown>;
+  extraErrorDelta?: number;
+  extraWarningDelta?: number;
 }
 
 export interface IngestBatchOutcome {
@@ -67,6 +74,17 @@ export interface IngestBatchOutcome {
   gapsDetectedCount: number;
   datasetVersionTag: string | null;
   partialPaused: boolean;
+  nextContestNumber?: number | null;
+  lastProcessedContestNumber?: number | null;
+  rateLimited?: boolean;
+  timedOut?: boolean;
+  requestedRange?: { startContest: number; endContest: number } | null;
+  consultedRange?: { startContest: number; endContest: number } | null;
+  validatedRange?: { startContest: number; endContest: number } | null;
+  importedRange?: { startContest: number; endContest: number } | null;
+  pendingRange?: { startContest: number; endContest: number } | null;
+  pendingContestsCount?: number;
+  missingContestsCount?: number;
 }
 
 async function resolveLotteryAndRules(lotteryIdOrCode: number | string) {
@@ -174,15 +192,30 @@ export async function refreshLotteryDatasetVersion(
       rawContentHash: contests.rawContentHash,
       validationStatus: contests.validationStatus,
       resultSourceId: contests.resultSourceId,
+      ruleVersionId: contests.ruleVersionId,
     })
     .from(contests)
     .where(eq(contests.lotteryTypeId, lotteryTypeId))
     .orderBy(asc(contests.contestNumber));
 
-  const validSeries = allContests.filter((c) => c.validationStatus !== 'divergent');
-  const contestNums = validSeries.map((c) => c.contestNumber);
+  const validCount = allContests.filter((c) => c.validationStatus === 'valid').length;
+  const warningCount = allContests.filter((c) => c.validationStatus === 'warning').length;
+  const rectifiedCount = allContests.filter((c) => c.validationStatus === 'rectified').length;
+  const divergentCount = allContests.filter((c) => c.validationStatus === 'divergent').length;
+  const pendingValidationCount = allContests.filter(
+    (c) => c.validationStatus === 'pending_validation'
+  ).length;
+  const rejectedCount = allContests.filter(
+    (c) => c.validationStatus === 'rejected' || c.validationStatus === 'invalid'
+  ).length;
+
+  const eligibleSeries = allContests.filter(
+    (c) => isEligibleStatisticsValidationStatus(c.validationStatus) && c.ruleVersionId !== null
+  );
+  const contestNums = eligibleSeries.map((c) => c.contestNumber);
   const gaps = detectContestNumberGaps(contestNums);
   const missingCount = gaps.reduce((acc, g) => acc + g.missingCount, 0);
+  const gapsCount = gaps.length;
 
   const checksum = createHash('sha256')
     .update(
@@ -192,6 +225,7 @@ export async function refreshLotteryDatasetVersion(
           d: c.drawDate?.toISOString().slice(0, 10) ?? null,
           h: c.rawContentHash ?? '',
           v: c.validationStatus,
+          r: c.ruleVersionId ?? null,
         }))
       )
     )
@@ -218,16 +252,31 @@ export async function refreshLotteryDatasetVersion(
       lotteryTypeId,
       versionNumber: nextNum,
       versionTag,
-      contestsCount: allContests.length,
+      contestsCount: eligibleSeries.length,
+      totalStoredCount: allContests.length,
+      validCount,
+      warningCount,
+      rectifiedCount,
+      divergentCount,
+      pendingValidationCount,
+      rejectedCount,
+      gapsCount,
       firstContestNumber: contestNums[0] ?? null,
       lastContestNumber: contestNums[contestNums.length - 1] ?? null,
       missingContestsCount: missingCount,
       checksum,
       sourceSummary: {
-        validCount: allContests.filter((c) => c.validationStatus === 'valid').length,
-        warningCount: allContests.filter((c) => c.validationStatus === 'warning').length,
-        rectifiedCount: allContests.filter((c) => c.validationStatus === 'rectified').length,
-        divergentCount: allContests.filter((c) => c.validationStatus === 'divergent').length,
+        validCount,
+        warningCount,
+        rectifiedCount,
+        divergentCount,
+        pendingValidationCount,
+        rejectedCount,
+        eligibleCount: eligibleSeries.length,
+        excludedCount: allContests.length - eligibleSeries.length,
+        totalStoredCount: allContests.length,
+        gapsCount,
+        missingContestsCount: missingCount,
       },
       createdByUserId: userId ?? null,
     })
@@ -254,8 +303,8 @@ export async function refreshLotteryDatasetVersion(
         status: 'open',
         description:
           g.missingCount === 1
-            ? `Lacuna detectada: concurso #${g.fromMissing} ausente na série histórica.`
-            : `Lacuna detectada: concursos #${g.fromMissing} a #${g.toMissing} (${g.missingCount} ausentes) na série histórica.`,
+            ? `Lacuna detectada: concurso #${g.fromMissing} ausente na série histórica elegível.`
+            : `Lacuna detectada: concursos #${g.fromMissing} a #${g.toMissing} (${g.missingCount} ausentes) na série histórica elegível.`,
         incomingPayload: g,
       }))
     );
@@ -283,6 +332,7 @@ export async function ingestNormalizedContests(
   const remainingContests = params.contests.slice(maxPerExec);
 
   let jobId = params.existingJobId;
+  let prevJobBeforeUpdate: typeof ingestionJobs.$inferSelect | undefined;
   if (!jobId) {
     const [jobRow] = await db
       .insert(ingestionJobs)
@@ -295,7 +345,7 @@ export async function ingestNormalizedContests(
         adapterKey: params.sourceAdapterKey,
         adapterVersion,
         status: 'processing',
-        totalItems: params.contests.length,
+        totalItems: params.totalItemsOverride ?? params.contests.length,
         processedItems: 0,
         insertedItems: 0,
         skippedDuplicates: 0,
@@ -305,9 +355,22 @@ export async function ingestNormalizedContests(
       .returning({ id: ingestionJobs.id });
     jobId = jobRow.id;
   } else {
+    const prevRows = await db
+      .select()
+      .from(ingestionJobs)
+      .where(eq(ingestionJobs.id, jobId))
+      .limit(1);
+    prevJobBeforeUpdate = prevRows[0];
     await db
       .update(ingestionJobs)
-      .set({ status: 'processing', updatedAt: new Date() })
+      .set({
+        status: 'processing',
+        totalItems: Math.max(
+          prevJobBeforeUpdate?.totalItems ?? 0,
+          params.totalItemsOverride ?? params.contests.length
+        ),
+        updatedAt: new Date(),
+      })
       .where(eq(ingestionJobs.id, jobId));
   }
 
@@ -552,7 +615,10 @@ export async function ingestNormalizedContests(
     });
   }
 
-  const hasRemaining = remainingContests.length > 0;
+  errorDelta += params.extraErrorDelta ?? 0;
+  warningDelta += params.extraWarningDelta ?? 0;
+
+  const hasRemaining = remainingContests.length > 0 || Boolean(params.forcePaused);
   const finalStatus = hasRemaining
     ? 'paused'
     : errorDelta > 0 || warningDelta > 0 || divergentDelta > 0
@@ -587,6 +653,31 @@ export async function ingestNormalizedContests(
       .where(eq(dataSources.id, dataSource.id));
   }
 
+  const nextCheckpointState =
+    params.replaceCheckpoint !== undefined
+      ? params.replaceCheckpoint
+      : hasRemaining
+      ? {
+          sourceAdapterKey: params.sourceAdapterKey,
+          remainingCount: remainingContests.length,
+          remainingContests: remainingContests.map((r) => ({
+            ...r,
+            drawDate: r.drawDate ? r.drawDate.toISOString() : null,
+            collectedAt: r.collectedAt.toISOString(),
+          })),
+          ...(params.checkpointExtra ?? {}),
+        }
+      : null;
+
+  const nextSummary = {
+    datasetVersionTag: datasetVersion?.versionTag ?? null,
+    totalStoredCount: datasetVersion?.totalStoredCount ?? 0,
+    eligibleContestsCount: datasetVersion?.contestsCount ?? 0,
+    divergentItems: divergentDelta,
+    gapsDetectedCount: gaps.length,
+    ...(params.summaryExtra ?? {}),
+  };
+
   await db
     .update(ingestionJobs)
     .set({
@@ -596,23 +687,8 @@ export async function ingestNormalizedContests(
       skippedDuplicates: totalSkipped,
       warningItems: totalWarnings,
       errorItems: totalErrors,
-      checkpointState: hasRemaining
-        ? {
-            sourceAdapterKey: params.sourceAdapterKey,
-            remainingCount: remainingContests.length,
-            remainingContests: remainingContests.map((r) => ({
-              ...r,
-              drawDate: r.drawDate ? r.drawDate.toISOString() : null,
-              collectedAt: r.collectedAt.toISOString(),
-            })),
-            ...(params.checkpointExtra ?? {}),
-          }
-        : null,
-      summary: {
-        datasetVersionTag: datasetVersion?.versionTag ?? null,
-        divergentItems: divergentDelta,
-        gapsDetectedCount: gaps.length,
-      },
+      checkpointState: nextCheckpointState,
+      summary: nextSummary,
       finishedAt: hasRemaining ? null : new Date(),
       updatedAt: new Date(),
     })
@@ -635,6 +711,7 @@ export async function ingestNormalizedContests(
       warningDelta,
       errorDelta,
       divergentDelta,
+      hasRemaining,
     },
     ipAddress: params.ipAddress ?? null,
   });
@@ -644,7 +721,7 @@ export async function ingestNormalizedContests(
     status: finalStatus,
     lotteryId: lottery.id,
     lotteryCode: lottery.code,
-    totalItems: prevJob?.totalItems ?? params.contests.length,
+    totalItems: prevJob?.totalItems ?? params.totalItemsOverride ?? params.contests.length,
     processedItems: totalProcessed,
     insertedItems: totalInserted,
     skippedDuplicates: totalSkipped,
@@ -725,19 +802,42 @@ export async function executeCaixaSync(params: {
   startContest?: number;
   endContest?: number;
   maxBatchSize?: number;
+  skipExisting?: boolean;
+  autoDrainBatches?: boolean;
+  pauseOnTimeout?: boolean;
+  existingJobId?: number;
+  requestedStartContestOriginal?: number;
+  requestedEndContestOriginal?: number;
+  requestedTotalItemsOriginal?: number;
+  accumulatedConsultedStart?: number | null;
+  accumulatedMissingContests?: number[];
   actorUserId?: number | null;
   actorUid?: string | null;
   ipAddress?: string | null;
   provider?: CaixaPortalLotteryProvider;
-}) {
+}): Promise<
+  IngestBatchOutcome & {
+    warnings: string[];
+    fetchErrors: Array<{ contestNumber?: number; code?: string; message: string }>;
+  }
+> {
   const { lottery } = await resolveLotteryAndRules(params.lotteryIdOrCode);
+  if (lottery.status === 'awaiting_rules') {
+    throw new Error(
+      `Modalidade "${lottery.name}" aguarda configuração oficial verificada (awaiting_rules) antes de sincronizar resultados.`
+    );
+  }
   const provider = params.provider ?? new CaixaPortalLotteryProvider();
   const dataSource = await resolveDataSourceRecord('caixa_portal_api');
+  const batchSize = Math.min(Math.max(1, params.maxBatchSize ?? 100), 500);
 
-  let fetchedContests: NormalizedContestInput[] = [];
-  let warnings: string[] = [];
-  let fetchErrors: Array<{ contestNumber?: number; message: string }> = [];
-  let rateLimited = false;
+  let res: ProviderFetchResult = {
+    contests: [],
+    warnings: [],
+    errors: [],
+    partial: false,
+    nextContestNumber: null,
+  };
 
   try {
     if (params.mode === 'single_contest') {
@@ -746,21 +846,40 @@ export async function executeCaixaSync(params: {
       if (!one) {
         throw new Error(`Concurso #${params.contestNumber} não encontrado na fonte CAIXA.`);
       }
-      fetchedContests = [one];
+      res = {
+        contests: [one],
+        warnings: [],
+        errors: [],
+        partial: false,
+        nextContestNumber: null,
+        lastProcessedContestNumber: params.contestNumber,
+        requestedRange: { startContest: params.contestNumber, endContest: params.contestNumber },
+        consultedRange: { startContest: params.contestNumber, endContest: params.contestNumber },
+        processedCount: 1,
+        missingContests: [],
+      };
     } else if (params.mode === 'range') {
       if (!params.startContest || !params.endContest) {
         throw new Error('Informe startContest e endContest para coleta por faixa.');
       }
-      const res = await provider.fetchContestRange(
+      let skipSet: Set<number> | undefined;
+      if (params.skipExisting) {
+        const storedRows = await db
+          .select({ contestNumber: contests.contestNumber })
+          .from(contests)
+          .where(eq(contests.lotteryTypeId, lottery.id));
+        skipSet = new Set(storedRows.map((r) => r.contestNumber));
+      }
+      res = await provider.fetchContestRange(
         lottery.code,
         params.startContest,
         params.endContest,
-        { maxBatchSize: params.maxBatchSize ?? 100 }
+        {
+          maxBatchSize: batchSize,
+          skipContestNumbers: skipSet,
+          pauseOnTimeout: params.pauseOnTimeout ?? true,
+        }
       );
-      fetchedContests = res.contests;
-      warnings = res.warnings;
-      fetchErrors = res.errors;
-      rateLimited = Boolean(res.rateLimited);
     } else if (params.mode === 'incremental') {
       const latestStored = await db
         .select({ contestNumber: contests.contestNumber })
@@ -769,23 +888,26 @@ export async function executeCaixaSync(params: {
         .orderBy(desc(contests.contestNumber))
         .limit(1);
       const startFrom = (latestStored[0]?.contestNumber ?? 0) + 1;
-      const res = await provider.fetchHistoricalDataset(lottery.code, {
+      res = await provider.fetchHistoricalDataset(lottery.code, {
         startFromContest: startFrom,
-        maxBatchSize: params.maxBatchSize ?? 100,
+        maxBatchSize: batchSize,
+        pauseOnTimeout: params.pauseOnTimeout ?? true,
       });
-      fetchedContests = res.contests;
-      warnings = res.warnings;
-      fetchErrors = res.errors;
-      rateLimited = Boolean(res.rateLimited);
     } else {
-      const res = await provider.fetchHistoricalDataset(lottery.code, {
+      let skipSet: Set<number> | undefined;
+      if (params.skipExisting) {
+        const storedRows = await db
+          .select({ contestNumber: contests.contestNumber })
+          .from(contests)
+          .where(eq(contests.lotteryTypeId, lottery.id));
+        skipSet = new Set(storedRows.map((r) => r.contestNumber));
+      }
+      res = await provider.fetchHistoricalDataset(lottery.code, {
         startFromContest: params.startContest ?? 1,
-        maxBatchSize: params.maxBatchSize ?? 100,
+        maxBatchSize: batchSize,
+        skipContestNumbers: skipSet,
+        pauseOnTimeout: params.pauseOnTimeout ?? true,
       });
-      fetchedContests = res.contests;
-      warnings = res.warnings;
-      fetchErrors = res.errors;
-      rateLimited = Boolean(res.rateLimited);
     }
   } catch (err) {
     if (dataSource && err instanceof CaixaPortalError) {
@@ -796,6 +918,25 @@ export async function executeCaixaSync(params: {
           validationStatus: err.code === 'RATE_LIMITED' ? 'degraded' : 'offline',
         })
         .where(eq(dataSources.id, dataSource.id));
+    }
+
+    if (params.existingJobId) {
+      await db
+        .update(ingestionJobs)
+        .set({
+          status:
+            err instanceof CaixaPortalError &&
+            (err.code === 'RATE_LIMITED' || err.code === 'TIMEOUT')
+              ? 'paused'
+              : 'failed',
+          errorMessage: err instanceof Error ? err.message : 'Falha ao coletar dados da CAIXA.',
+          updatedAt: new Date(),
+        })
+        .where(eq(ingestionJobs.id, params.existingJobId));
+      throw Object.assign(
+        err instanceof Error ? err : new Error('Falha ao coletar dados da CAIXA.'),
+        { jobId: params.existingJobId }
+      );
     }
 
     const [failedJob] = await db
@@ -820,53 +961,366 @@ export async function executeCaixaSync(params: {
     );
   }
 
-  if (fetchedContests.length === 0) {
-    const [emptyJob] = await db
-      .insert(ingestionJobs)
-      .values({
-        lotteryTypeId: lottery.id,
-        dataSourceId: dataSource?.id ?? null,
-        triggeredByUserId: params.actorUserId ?? null,
-        jobType: params.mode,
-        sourceName: provider.info.sourceName,
-        adapterKey: provider.info.adapterKey,
-        adapterVersion: provider.info.adapterVersion,
-        status: fetchErrors.length > 0 ? 'failed' : 'completed',
-        summary: { warnings, fetchErrors },
-        finishedAt: new Date(),
-      })
-      .returning();
+  const fetchedContests = res.contests;
+  const warnings = res.warnings;
+  const fetchErrors = res.errors;
+  const rateLimited = Boolean(res.rateLimited);
+  const timedOut = Boolean(res.timedOut);
 
-    return {
-      jobId: emptyJob.id,
-      status: emptyJob.status,
+  const overallStart =
+    params.requestedStartContestOriginal ??
+    res.requestedRange?.startContest ??
+    params.startContest ??
+    params.contestNumber ??
+    fetchedContests[0]?.contestNumber ??
+    null;
+  const overallEnd =
+    params.requestedEndContestOriginal ??
+    res.requestedRange?.endContest ??
+    params.endContest ??
+    params.contestNumber ??
+    fetchedContests[fetchedContests.length - 1]?.contestNumber ??
+    null;
+
+  const totalRequestedItems =
+    params.requestedTotalItemsOriginal ??
+    (overallStart !== null && overallEnd !== null && overallEnd >= overallStart
+      ? overallEnd - overallStart + 1
+      : fetchedContests.length);
+
+  const nextContestNumber =
+    res.nextContestNumber ??
+    (res.partial && res.lastProcessedContestNumber !== undefined && overallEnd !== null && res.lastProcessedContestNumber < overallEnd
+      ? res.lastProcessedContestNumber + 1
+      : null);
+
+  const hasPendingCaixaRange = Boolean(
+    res.partial ||
+      rateLimited ||
+      timedOut ||
+      (nextContestNumber !== null && overallEnd !== null && nextContestNumber <= overallEnd)
+  );
+
+  const combinedMissing = [
+    ...new Set([...(params.accumulatedMissingContests ?? []), ...(res.missingContests ?? [])]),
+  ].sort((a, b) => a - b);
+
+  const consultedStart = params.accumulatedConsultedStart ?? res.consultedRange?.startContest ?? null;
+  const consultedEnd =
+    res.consultedRange?.endContest ??
+    res.lastProcessedContestNumber ??
+    (consultedStart !== null ? consultedStart : null);
+
+  const requestedRange =
+    overallStart !== null && overallEnd !== null
+      ? { startContest: overallStart, endContest: overallEnd }
+      : null;
+  const consultedRange =
+    consultedStart !== null && consultedEnd !== null
+      ? { startContest: consultedStart, endContest: consultedEnd }
+      : null;
+  const pendingRange =
+    hasPendingCaixaRange && nextContestNumber !== null && overallEnd !== null && nextContestNumber <= overallEnd
+      ? { startContest: nextContestNumber, endContest: overallEnd }
+      : null;
+  const pendingContestsCount = pendingRange
+    ? pendingRange.endContest - pendingRange.startContest + 1
+    : 0;
+
+  const fetchedNumbers = fetchedContests.map((c) => c.contestNumber).sort((a, b) => a - b);
+  const importedRange =
+    fetchedNumbers.length > 0
+      ? {
+          startContest: overallStart ?? fetchedNumbers[0],
+          endContest: fetchedNumbers[fetchedNumbers.length - 1],
+        }
+      : null;
+
+  const checkpointPayload: Record<string, unknown> | null = hasPendingCaixaRange
+    ? {
+        sourceAdapterKey: 'caixa_portal_api',
+        mode: params.mode,
+        lotteryCode: lottery.code,
+        requestedStartContest: overallStart,
+        requestedEndContest: overallEnd,
+        batchSize,
+        nextContestNumber,
+        lastProcessedContestNumber: res.lastProcessedContestNumber ?? null,
+        consultedStartContest: consultedStart,
+        rateLimited,
+        timedOut,
+        warnings,
+        missingContests: combinedMissing,
+      }
+    : null;
+
+  const summaryIntervals = {
+    requestedRange,
+    consultedRange,
+    validatedRange: importedRange,
+    importedRange,
+    pendingRange,
+    pendingContestsCount,
+    missingContestsCount: combinedMissing.length,
+    missingContests: combinedMissing.slice(0, 100),
+    nextContestNumber,
+    lastProcessedContestNumber: res.lastProcessedContestNumber ?? null,
+    rateLimited,
+    timedOut,
+    warnings,
+    fetchErrorsCount: fetchErrors.length,
+  };
+
+  if (dataSource && (rateLimited || timedOut)) {
+    await db
+      .update(dataSources)
+      .set({
+        lastCheckedAt: new Date(),
+        validationStatus: 'degraded',
+      })
+      .where(eq(dataSources.id, dataSource.id));
+  }
+
+  const missing404Errors = fetchErrors.filter((e) => e.code === 'NOT_FOUND_404');
+  const interruptionErrors = fetchErrors.filter(
+    (e) => e.code === 'RATE_LIMITED' || e.code === 'TIMEOUT' || e.code === 'OFFLINE'
+  );
+  const fatalPayloadErrors = fetchErrors.filter(
+    (e) => e.code !== 'NOT_FOUND_404' && e.code !== 'RATE_LIMITED' && e.code !== 'TIMEOUT' && e.code !== 'OFFLINE'
+  );
+
+  let outcome: IngestBatchOutcome;
+
+  if (fetchedContests.length === 0) {
+    const emptyFinalStatus = hasPendingCaixaRange
+      ? 'paused'
+      : fatalPayloadErrors.length > 0
+      ? 'failed'
+      : missing404Errors.length > 0 || warnings.length > 0
+      ? 'completed_with_warnings'
+      : 'completed';
+
+    let jobId = params.existingJobId;
+    if (!jobId) {
+      const [createdEmpty] = await db
+        .insert(ingestionJobs)
+        .values({
+          lotteryTypeId: lottery.id,
+          dataSourceId: dataSource?.id ?? null,
+          triggeredByUserId: params.actorUserId ?? null,
+          jobType: params.mode,
+          sourceName: provider.info.sourceName,
+          adapterKey: provider.info.adapterKey,
+          adapterVersion: provider.info.adapterVersion,
+          status: emptyFinalStatus,
+          totalItems: totalRequestedItems,
+          processedItems: res.processedCount ?? 0,
+          insertedItems: 0,
+          skippedDuplicates: 0,
+          warningItems: warnings.length + missing404Errors.length,
+          errorItems: fatalPayloadErrors.length + interruptionErrors.length,
+          checkpointState: checkpointPayload,
+          summary: {
+            ...summaryIntervals,
+            fetchErrors: fetchErrors.slice(0, 100),
+          },
+          finishedAt: hasPendingCaixaRange ? null : new Date(),
+        })
+        .returning({ id: ingestionJobs.id });
+      jobId = createdEmpty.id;
+    } else {
+      const prevRows = await db
+        .select()
+        .from(ingestionJobs)
+        .where(eq(ingestionJobs.id, jobId))
+        .limit(1);
+      const prevJob = prevRows[0];
+      await db
+        .update(ingestionJobs)
+        .set({
+          status: emptyFinalStatus,
+          processedItems: (prevJob?.processedItems ?? 0) + (res.processedCount ?? 0),
+          warningItems: (prevJob?.warningItems ?? 0) + warnings.length + missing404Errors.length,
+          errorItems:
+            (prevJob?.errorItems ?? 0) + fatalPayloadErrors.length + interruptionErrors.length,
+          checkpointState: checkpointPayload,
+          summary: {
+            ...((prevJob?.summary as Record<string, unknown> | null) ?? {}),
+            ...summaryIntervals,
+            fetchErrors: fetchErrors.slice(0, 100),
+          },
+          finishedAt: hasPendingCaixaRange ? null : new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(ingestionJobs.id, jobId));
+    }
+
+    if (fetchErrors.length > 0) {
+      await db.insert(ingestionJobItems).values(
+        fetchErrors.slice(0, 100).map((e) => ({
+          jobId: jobId!,
+          contestNumber: e.contestNumber ?? null,
+          outcome: e.code === 'NOT_FOUND_404' ? 'warning' : 'rejected',
+          validationStatus: e.code === 'NOT_FOUND_404' ? 'missing_404' : e.code ?? 'fetch_error',
+          message: e.message,
+        }))
+      );
+    }
+
+    if (missing404Errors.length > 0) {
+      await db.insert(dataValidationIssues).values(
+        missing404Errors.slice(0, 50).map((e) => ({
+          lotteryTypeId: lottery.id,
+          ingestionJobId: jobId!,
+          contestNumber: e.contestNumber ?? null,
+          issueType: 'missing_contest_gap',
+          severity: 'warning',
+          status: 'open',
+          description: e.message,
+          incomingPayload: { source: 'caixa_portal_api', code: 'NOT_FOUND_404' },
+        }))
+      );
+    }
+
+    const jobSnapshot = await db
+      .select()
+      .from(ingestionJobs)
+      .where(eq(ingestionJobs.id, jobId))
+      .limit(1);
+    const snap = jobSnapshot[0];
+
+    outcome = {
+      jobId,
+      status: snap?.status ?? emptyFinalStatus,
       lotteryId: lottery.id,
       lotteryCode: lottery.code,
-      totalItems: 0,
-      processedItems: 0,
-      insertedItems: 0,
-      skippedDuplicates: 0,
-      warningItems: warnings.length,
-      errorItems: fetchErrors.length,
+      totalItems: snap?.totalItems ?? totalRequestedItems,
+      processedItems: snap?.processedItems ?? 0,
+      insertedItems: snap?.insertedItems ?? 0,
+      skippedDuplicates: snap?.skippedDuplicates ?? 0,
+      warningItems: snap?.warningItems ?? 0,
+      errorItems: snap?.errorItems ?? 0,
       divergentItems: 0,
-      gapsDetectedCount: 0,
+      gapsDetectedCount: combinedMissing.length,
       datasetVersionTag: null,
-      partialPaused: false,
-      warnings,
-      fetchErrors,
+      partialPaused: hasPendingCaixaRange,
+      nextContestNumber,
+      lastProcessedContestNumber: res.lastProcessedContestNumber ?? null,
+      rateLimited,
+      timedOut,
+      requestedRange,
+      consultedRange,
+      validatedRange: importedRange,
+      importedRange,
+      pendingRange,
+      pendingContestsCount,
+      missingContestsCount: combinedMissing.length,
+    };
+  } else {
+    outcome = await ingestNormalizedContests({
+      lotteryIdOrCode: lottery.id,
+      jobType: params.mode,
+      sourceAdapterKey: 'caixa_portal_api',
+      contests: fetchedContests,
+      existingJobId: params.existingJobId,
+      totalItemsOverride: totalRequestedItems,
+      forcePaused: hasPendingCaixaRange,
+      replaceCheckpoint: checkpointPayload,
+      summaryExtra: summaryIntervals,
+      extraErrorDelta: fatalPayloadErrors.length + interruptionErrors.length,
+      extraWarningDelta: missing404Errors.length,
+      actorUserId: params.actorUserId,
+      actorUid: params.actorUid,
+      ipAddress: params.ipAddress,
+    });
+
+    if (fetchErrors.length > 0) {
+      await db.insert(ingestionJobItems).values(
+        fetchErrors.slice(0, 100).map((e) => ({
+          jobId: outcome.jobId,
+          contestNumber: e.contestNumber ?? null,
+          outcome: e.code === 'NOT_FOUND_404' ? 'warning' : 'rejected',
+          validationStatus: e.code === 'NOT_FOUND_404' ? 'missing_404' : e.code ?? 'fetch_error',
+          message: e.message,
+        }))
+      );
+    }
+
+    if (missing404Errors.length > 0) {
+      await db.insert(dataValidationIssues).values(
+        missing404Errors.slice(0, 50).map((e) => ({
+          lotteryTypeId: lottery.id,
+          ingestionJobId: outcome.jobId,
+          contestNumber: e.contestNumber ?? null,
+          issueType: 'missing_contest_gap',
+          severity: 'warning',
+          status: 'open',
+          description: e.message,
+          incomingPayload: { source: 'caixa_portal_api', code: 'NOT_FOUND_404' },
+        }))
+      );
+    }
+
+    outcome = {
+      ...outcome,
+      nextContestNumber,
+      lastProcessedContestNumber: res.lastProcessedContestNumber ?? null,
+      rateLimited,
+      timedOut,
+      requestedRange,
+      consultedRange,
+      validatedRange: importedRange,
+      importedRange,
+      pendingRange,
+      pendingContestsCount,
+      missingContestsCount: combinedMissing.length,
     };
   }
 
-  const outcome = await ingestNormalizedContests({
-    lotteryIdOrCode: lottery.id,
-    jobType: params.mode,
-    sourceAdapterKey: 'caixa_portal_api',
-    contests: fetchedContests,
-    actorUserId: params.actorUserId,
-    actorUid: params.actorUid,
-    ipAddress: params.ipAddress,
-    checkpointExtra: rateLimited ? { rateLimited: true, warnings } : { warnings },
-  });
+  if (
+    params.autoDrainBatches &&
+    outcome.partialPaused &&
+    !rateLimited &&
+    !timedOut &&
+    nextContestNumber !== null
+  ) {
+    let safety = 0;
+    let currentOutcome: IngestBatchOutcome & {
+      warnings?: string[];
+      fetchErrors?: typeof fetchErrors;
+    } = {
+      ...outcome,
+      warnings,
+      fetchErrors,
+    };
+    while (
+      safety < 50 &&
+      currentOutcome.partialPaused &&
+      !currentOutcome.rateLimited &&
+      !currentOutcome.timedOut &&
+      currentOutcome.nextContestNumber != null
+    ) {
+      safety++;
+      const resumed = (await resumeIngestionJob(currentOutcome.jobId, {
+        provider,
+        maxBatchSize: batchSize,
+        autoDrainBatches: false,
+        actorUserId: params.actorUserId,
+        actorUid: params.actorUid,
+        ipAddress: params.ipAddress,
+      })) as typeof currentOutcome;
+      currentOutcome = {
+        ...resumed,
+        warnings: [...(currentOutcome.warnings ?? []), ...(resumed.warnings ?? [])],
+        fetchErrors: [...(currentOutcome.fetchErrors ?? []), ...(resumed.fetchErrors ?? [])],
+      };
+    }
+    return {
+      ...currentOutcome,
+      warnings: currentOutcome.warnings ?? warnings,
+      fetchErrors: currentOutcome.fetchErrors ?? fetchErrors,
+    };
+  }
 
   return {
     ...outcome,
@@ -909,7 +1363,15 @@ export async function pauseIngestionJob(jobId: number, actorUserId?: number | nu
 
 export async function resumeIngestionJob(
   jobId: number,
-  options?: { maxItemsPerExecution?: number; actorUserId?: number | null; actorUid?: string | null; ipAddress?: string | null }
+  options?: {
+    maxItemsPerExecution?: number;
+    maxBatchSize?: number;
+    autoDrainBatches?: boolean;
+    provider?: CaixaPortalLotteryProvider;
+    actorUserId?: number | null;
+    actorUid?: string | null;
+    ipAddress?: string | null;
+  }
 ) {
   const rows = await db
     .select()
@@ -924,6 +1386,13 @@ export async function resumeIngestionJob(
 
   const checkpoint = (job.checkpointState ?? {}) as {
     sourceAdapterKey?: 'tabular_file_import' | 'caixa_portal_api';
+    mode?: 'single_contest' | 'range' | 'full_history' | 'incremental';
+    requestedStartContest?: number | null;
+    requestedEndContest?: number | null;
+    nextContestNumber?: number | null;
+    consultedStartContest?: number | null;
+    batchSize?: number;
+    missingContests?: number[];
     remainingContests?: Array<
       Omit<NormalizedContestInput, 'drawDate' | 'collectedAt'> & {
         drawDate: string | null;
@@ -932,10 +1401,35 @@ export async function resumeIngestionJob(
     >;
   };
 
+  if (
+    checkpoint.sourceAdapterKey === 'caixa_portal_api' &&
+    checkpoint.nextContestNumber != null &&
+    checkpoint.requestedEndContest != null
+  ) {
+    return executeCaixaSync({
+      lotteryIdOrCode: job.lotteryTypeId,
+      mode: 'range',
+      startContest: checkpoint.nextContestNumber,
+      endContest: checkpoint.requestedEndContest,
+      requestedStartContestOriginal: checkpoint.requestedStartContest ?? checkpoint.nextContestNumber,
+      requestedEndContestOriginal: checkpoint.requestedEndContest,
+      requestedTotalItemsOriginal: job.totalItems,
+      accumulatedConsultedStart: checkpoint.consultedStartContest ?? null,
+      accumulatedMissingContests: checkpoint.missingContests ?? [],
+      maxBatchSize: options?.maxBatchSize ?? checkpoint.batchSize ?? 100,
+      autoDrainBatches: options?.autoDrainBatches,
+      existingJobId: job.id,
+      provider: options?.provider,
+      actorUserId: options?.actorUserId,
+      actorUid: options?.actorUid,
+      ipAddress: options?.ipAddress,
+    });
+  }
+
   if (!checkpoint.remainingContests || checkpoint.remainingContests.length === 0) {
     const [completed] = await db
       .update(ingestionJobs)
-      .set({ status: 'completed', finishedAt: new Date(), updatedAt: new Date() })
+      .set({ status: 'completed', finishedAt: new Date(), updatedAt: new Date(), checkpointState: null })
       .where(eq(ingestionJobs.id, jobId))
       .returning();
     return completed;
@@ -1173,9 +1667,13 @@ export async function getDataCenterOverview() {
       lastContest: sql<number | null>`max(${contests.contestNumber})`,
       lastDrawDate: sql<Date | null>`max(${contests.drawDate})`,
       lastImportedAt: sql<Date | null>`max(${contests.importedAt})`,
-      validCount: sql<number>`count(*) filter (where ${contests.validationStatus} in ('valid', 'rectified'))::int`,
+      validCount: sql<number>`count(*) filter (where ${contests.validationStatus} = 'valid')::int`,
       warningCount: sql<number>`count(*) filter (where ${contests.validationStatus} = 'warning')::int`,
+      rectifiedCount: sql<number>`count(*) filter (where ${contests.validationStatus} = 'rectified')::int`,
       divergentCount: sql<number>`count(*) filter (where ${contests.validationStatus} = 'divergent')::int`,
+      pendingValidationCount: sql<number>`count(*) filter (where ${contests.validationStatus} = 'pending_validation')::int`,
+      rejectedCount: sql<number>`count(*) filter (where ${contests.validationStatus} in ('rejected', 'invalid'))::int`,
+      eligibleContestsCount: sql<number>`count(*) filter (where ${contests.validationStatus} in ('valid', 'warning', 'rectified') and ${contests.ruleVersionId} is not null)::int`,
     })
     .from(contests)
     .groupBy(contests.lotteryTypeId);
@@ -1215,13 +1713,18 @@ export async function getDataCenterOverview() {
       name: lot.name,
       status: lot.status,
       totalContests: agg?.totalContests ?? 0,
+      eligibleContestsCount: agg?.eligibleContestsCount ?? 0,
       firstContestNumber: agg?.firstContest ?? null,
       lastContestNumber: agg?.lastContest ?? null,
       lastDrawDate: agg?.lastDrawDate ? new Date(agg.lastDrawDate).toISOString() : null,
       lastImportedAt: agg?.lastImportedAt ? new Date(agg.lastImportedAt).toISOString() : null,
       validCount: agg?.validCount ?? 0,
       warningCount: agg?.warningCount ?? 0,
+      rectifiedCount: agg?.rectifiedCount ?? 0,
       divergentCount: agg?.divergentCount ?? 0,
+      pendingValidationCount: agg?.pendingValidationCount ?? 0,
+      rejectedCount: agg?.rejectedCount ?? 0,
+      gapsCount: ds?.gapsCount ?? 0,
       missingContestsCount: ds?.missingContestsCount ?? 0,
       datasetVersionTag: ds?.versionTag ?? null,
       openIssuesCount: iss?.openCount ?? 0,
@@ -1267,6 +1770,303 @@ export async function getQualityReport(lotteryId?: number) {
   };
 }
 
+export async function listPendingValidationContests(lotteryId?: number) {
+  const rows = await db
+    .select({
+      id: contests.id,
+      lotteryTypeId: contests.lotteryTypeId,
+      lotteryCode: lotteryTypes.code,
+      lotteryName: lotteryTypes.name,
+      contestNumber: contests.contestNumber,
+      drawDate: contests.drawDate,
+      status: contests.status,
+      validationStatus: contests.validationStatus,
+      ruleVersionId: contests.ruleVersionId,
+      resultSourceId: contests.resultSourceId,
+      sourceUrl: contests.sourceUrl,
+      rawContentHash: contests.rawContentHash,
+      createdAt: contests.createdAt,
+    })
+    .from(contests)
+    .innerJoin(lotteryTypes, eq(contests.lotteryTypeId, lotteryTypes.id))
+    .where(
+      lotteryId
+        ? and(eq(contests.lotteryTypeId, lotteryId), eq(contests.validationStatus, 'pending_validation'))
+        : eq(contests.validationStatus, 'pending_validation')
+    )
+    .orderBy(asc(contests.contestNumber))
+    .limit(100);
+
+  const contestIds = rows.map((r) => r.id);
+  const numsRows =
+    contestIds.length > 0
+      ? await db
+          .select()
+          .from(drawnNumbers)
+          .where(inArray(drawnNumbers.contestId, contestIds))
+          .orderBy(asc(drawnNumbers.drawOrder))
+      : [];
+  const tiersRows =
+    contestIds.length > 0
+      ? await db
+          .select()
+          .from(prizeTiers)
+          .where(inArray(prizeTiers.contestId, contestIds))
+          .orderBy(asc(prizeTiers.tierOrder))
+      : [];
+
+  return {
+    total: rows.length,
+    items: rows.map((r) => ({
+      ...r,
+      numbers: numsRows.filter((n) => n.contestId === r.id).map((n) => n.numberValue),
+      prizeTiers: tiersRows.filter((t) => t.contestId === r.id),
+    })),
+  };
+}
+
+export async function reviewPendingContest(params: {
+  contestId: number;
+  action: 'approve_valid' | 'approve_warning' | 'reject';
+  reason: string;
+  actorUserId?: number | null;
+  actorUid?: string | null;
+  ipAddress?: string | null;
+}) {
+  const rows = await db
+    .select()
+    .from(contests)
+    .where(eq(contests.id, params.contestId))
+    .limit(1);
+  const contestRow = rows[0];
+  if (!contestRow) {
+    throw new Error('Concurso não encontrado para revisão.');
+  }
+  if (contestRow.validationStatus !== 'pending_validation') {
+    throw new Error(
+      `Concurso #${contestRow.contestNumber} não está em pending_validation (estado atual: ${contestRow.validationStatus}).`
+    );
+  }
+
+  const lotRows = await db
+    .select()
+    .from(lotteryTypes)
+    .where(eq(lotteryTypes.id, contestRow.lotteryTypeId))
+    .limit(1);
+  const lottery = lotRows[0];
+  if (!lottery) throw new Error('Modalidade vinculada ao concurso não encontrada.');
+
+  const numsRows = await db
+    .select()
+    .from(drawnNumbers)
+    .where(eq(drawnNumbers.contestId, contestRow.id))
+    .orderBy(asc(drawnNumbers.drawOrder));
+  const tiersRows = await db
+    .select()
+    .from(prizeTiers)
+    .where(eq(prizeTiers.contestId, contestRow.id))
+    .orderBy(asc(prizeTiers.tierOrder));
+
+  const nums = numsRows.map((n) => n.numberValue);
+  const normalizedTiers: NormalizedPrizeTierInput[] = tiersRows.map((t) => ({
+    tierName: t.tierName,
+    tierOrder: t.tierOrder,
+    winnersCount: t.winnersCount,
+    prizeAmountCents: t.prizeAmountCents,
+  }));
+
+  if (params.action === 'reject') {
+    const nextRev = contestRow.revisionCount + 1;
+    await db.transaction(async (tx) => {
+      await tx.insert(contestRevisions).values({
+        contestId: contestRow.id,
+        revisionNumber: nextRev,
+        changeType: 'metadata_verification',
+        previousSnapshot: buildContestSnapshot({
+          contestNumber: contestRow.contestNumber,
+          drawDate: contestRow.drawDate,
+          numbers: nums,
+          prizeTiers: normalizedTiers,
+          sourceUrl: contestRow.sourceUrl,
+          validationStatus: contestRow.validationStatus,
+          rawContentHash: contestRow.rawContentHash ?? '',
+        }),
+        newSnapshot: buildContestSnapshot({
+          contestNumber: contestRow.contestNumber,
+          drawDate: contestRow.drawDate,
+          numbers: nums,
+          prizeTiers: normalizedTiers,
+          sourceUrl: contestRow.sourceUrl,
+          validationStatus: 'rejected',
+          rawContentHash: contestRow.rawContentHash ?? '',
+        }),
+        reason: params.reason,
+        sourceUrl: contestRow.sourceUrl,
+        rawContentHash: contestRow.rawContentHash,
+        changedByUserId: params.actorUserId ?? null,
+      });
+
+      await tx
+        .update(contests)
+        .set({
+          validationStatus: 'rejected',
+          status: 'rejected',
+          revisionCount: nextRev,
+          updatedAt: new Date(),
+        })
+        .where(eq(contests.id, contestRow.id));
+    });
+
+    await refreshLotteryDatasetVersion(lottery.id, lottery.code, params.actorUserId);
+    await db.insert(auditLogs).values({
+      actorUserId: params.actorUserId ?? null,
+      actorUid: params.actorUid ?? null,
+      operation: 'REVIEW_PENDING_CONTEST',
+      targetEntity: 'contests',
+      targetId: String(contestRow.id),
+      changeDetails: {
+        contestNumber: contestRow.contestNumber,
+        action: params.action,
+        newStatus: 'rejected',
+        reason: params.reason,
+      },
+      ipAddress: params.ipAddress ?? null,
+    });
+
+    return {
+      contestId: contestRow.id,
+      contestNumber: contestRow.contestNumber,
+      validationStatus: 'rejected',
+    };
+  }
+
+  // Aprovação exige fonte verificável e validação íntegra contra regra histórica vigente
+  const hasVerifiableSource =
+    contestRow.resultSourceId !== null ||
+    (typeof contestRow.sourceUrl === 'string' && contestRow.sourceUrl.trim().length > 0);
+  if (!hasVerifiableSource) {
+    throw new Error(
+      `Concurso #${contestRow.contestNumber} não pode ser promovido sem fonte verificável (resultSourceId ou sourceUrl ausente).`
+    );
+  }
+
+  const ruleVersions = await db
+    .select()
+    .from(lotteryRuleVersions)
+    .where(eq(lotteryRuleVersions.lotteryTypeId, lottery.id))
+    .orderBy(desc(lotteryRuleVersions.versionNumber));
+
+  const validation = validateNormalizedContestAgainstRules({
+    lotteryCode: lottery.code,
+    lotteryStatus: lottery.status,
+    ruleVersions,
+    contest: {
+      contestNumber: contestRow.contestNumber,
+      drawDate: contestRow.drawDate,
+      drawDateRaw: contestRow.drawDate?.toISOString() ?? null,
+      numbers: nums,
+      prizeTiers: normalizedTiers,
+      sourceUrl: contestRow.sourceUrl,
+      collectedAt: contestRow.collectedAt ?? new Date(),
+      rawContentHash: contestRow.rawContentHash ?? '',
+    },
+  });
+
+  if (!validation.valid || !validation.ruleVersion) {
+    throw new Error(
+      `Concurso #${contestRow.contestNumber} falhou na verificação de integridade para promoção: ${validation.errors
+        .map((e) => e.message)
+        .join(' | ')}`
+    );
+  }
+
+  if (params.action === 'approve_valid' && validation.warnings.length > 0) {
+    throw new Error(
+      `Concurso #${contestRow.contestNumber} possui ressalvas (${validation.warnings
+        .map((w) => w.message)
+        .join(' | ')}). Utilize "approve_warning" ou complete as faixas de premiação antes de aprovar como "valid".`
+    );
+  }
+
+  const targetValidationStatus =
+    params.action === 'approve_warning' ? 'warning' : validation.validationStatus;
+  const nextRev = contestRow.revisionCount + 1;
+
+  await db.transaction(async (tx) => {
+    await tx.insert(contestRevisions).values({
+      contestId: contestRow.id,
+      revisionNumber: nextRev,
+      changeType: 'metadata_verification',
+      previousSnapshot: buildContestSnapshot({
+        contestNumber: contestRow.contestNumber,
+        drawDate: contestRow.drawDate,
+        numbers: nums,
+        prizeTiers: normalizedTiers,
+        sourceUrl: contestRow.sourceUrl,
+        validationStatus: contestRow.validationStatus,
+        rawContentHash: contestRow.rawContentHash ?? '',
+      }),
+      newSnapshot: buildContestSnapshot({
+        contestNumber: contestRow.contestNumber,
+        drawDate: contestRow.drawDate,
+        numbers: validation.sortedNumbers,
+        prizeTiers: normalizedTiers,
+        sourceUrl: contestRow.sourceUrl,
+        validationStatus: targetValidationStatus,
+        rawContentHash: validation.canonicalHash,
+      }),
+      reason: params.reason,
+      sourceUrl: contestRow.sourceUrl,
+      rawContentHash: validation.canonicalHash,
+      changedByUserId: params.actorUserId ?? null,
+    });
+
+    await tx
+      .update(contests)
+      .set({
+        ruleVersionId: validation.ruleVersion!.id,
+        status: 'verified',
+        validationStatus: targetValidationStatus,
+        rawContentHash: validation.canonicalHash,
+        revisionCount: nextRev,
+        updatedAt: new Date(),
+      })
+      .where(eq(contests.id, contestRow.id));
+
+    if (!validation.ruleVersion!.isLocked) {
+      await tx
+        .update(lotteryRuleVersions)
+        .set({ isLocked: true })
+        .where(eq(lotteryRuleVersions.id, validation.ruleVersion!.id));
+    }
+  });
+
+  await refreshLotteryDatasetVersion(lottery.id, lottery.code, params.actorUserId);
+
+  await db.insert(auditLogs).values({
+    actorUserId: params.actorUserId ?? null,
+    actorUid: params.actorUid ?? null,
+    operation: 'REVIEW_PENDING_CONTEST',
+    targetEntity: 'contests',
+    targetId: String(contestRow.id),
+    changeDetails: {
+      contestNumber: contestRow.contestNumber,
+      action: params.action,
+      newStatus: targetValidationStatus,
+      ruleVersionId: validation.ruleVersion.id,
+      reason: params.reason,
+    },
+    ipAddress: params.ipAddress ?? null,
+  });
+
+  return {
+    contestId: contestRow.id,
+    contestNumber: contestRow.contestNumber,
+    validationStatus: targetValidationStatus,
+    ruleVersionId: validation.ruleVersion.id,
+  };
+}
+
 export async function listIngestionJobs(lotteryId?: number) {
   const jobs = await db
     .select({
@@ -1285,6 +2085,7 @@ export async function listIngestionJobs(lotteryId?: number) {
       skippedDuplicates: ingestionJobs.skippedDuplicates,
       warningItems: ingestionJobs.warningItems,
       errorItems: ingestionJobs.errorItems,
+      checkpointState: ingestionJobs.checkpointState,
       summary: ingestionJobs.summary,
       errorMessage: ingestionJobs.errorMessage,
       startedAt: ingestionJobs.startedAt,

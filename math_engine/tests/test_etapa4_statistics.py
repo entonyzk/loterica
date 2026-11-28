@@ -239,6 +239,43 @@ class TestEtapa4DescriptiveStatistics(unittest.TestCase):
                 contests=[{"contest_number": 999, "numbers": [1, 2, 3, 4, 5, 61]}],
             )
 
+    def test_strict_eligible_validation_statuses_enforced_in_python(self) -> None:
+        # Aceita valid, warning e rectified
+        eligible = [
+            {"contest_number": 2666, "draw_date": "2023-12-12", "numbers": [5, 25, 29, 30, 43, 47], "validation_status": "valid"},
+            {"contest_number": 2667, "draw_date": "2023-12-14", "numbers": [1, 4, 8, 21, 46, 51], "validation_status": "warning"},
+            {"contest_number": 2668, "draw_date": "2023-12-16", "numbers": [7, 13, 25, 34, 41, 58], "validation_status": "rectified"},
+        ]
+        ok = compute_statistics_overview(
+            lottery_code="mega-sena",
+            universe_min=1,
+            universe_max=60,
+            drawn_count=6,
+            contests=eligible,
+            source_summary={"excludedCount": 2, "pendingValidationCount": 1, "rejectedCount": 1},
+        )
+        self.assertEqual(ok["metadata"]["analyzed_contests_count"], 3)
+        self.assertTrue(ok["metadata"]["is_partial_sample"])
+        self.assertIn("excluído", ok["metadata"]["partial_sample_warning"].lower())
+
+        # Rejeita explicitamente estados não elegíveis
+        for bad_status in ("pending_validation", "rejected", "invalid", "divergent", "unverified"):
+            with self.assertRaises(ValueError):
+                compute_frequencies_and_chi_square(
+                    lottery_code="mega-sena",
+                    universe_min=1,
+                    universe_max=60,
+                    drawn_count=6,
+                    contests=[
+                        {
+                            "contest_number": 2671,
+                            "draw_date": "2024-01-04",
+                            "numbers": [1, 2, 3, 4, 5, 6],
+                            "validation_status": bad_status,
+                        }
+                    ],
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

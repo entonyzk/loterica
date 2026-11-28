@@ -1,7 +1,9 @@
 # 14. Metodologia Estatística Descritiva — LOTUS AI (Etapa 4)
 
-## 1. Princípio Científico e Separação Obrigatória
-Toda a análise estatística descritiva da Etapa 4 é executada no microsserviço Python (`/math_engine/app/statistics/descriptive.py`) e retrata **exclusivamente propriedades observadas nos concursos históricos ingeridos e validados**.
+## 1. Princípio Científico, Elegibilidade Estrita e Separação Obrigatória
+Toda a análise estatística descritiva da Etapa 4 é executada no microsserviço Python (`/math_engine/app/statistics/descriptive.py`) e retrata **exclusivamente propriedades observadas nos concursos históricos elegíveis e validados**.
+
+- **Allowlist Estrita de Elegibilidade**: tanto no Node.js quanto no motor Python, entram nos cálculos **somente** concursos com `validation_status` em `{'valid', 'warning', 'rectified'}` e `rule_version_id` não nulo. Registros em `pending_validation`, `rejected`, `invalid` ou `divergent` são estritamente excluídos das estatísticas, do comparador de períodos e da contagem principal de `dataset_versions`, sendo reportados separadamente em `dataset_status_breakdown` e sinalizados com `is_partial_sample = true`.
 
 > **Axioma de Independência**: Em sorteios justos e independentes, frequências passadas, atrasos, somas ou coocorrências observadas não alteram a probabilidade matemática futura de nenhuma dezena.
 

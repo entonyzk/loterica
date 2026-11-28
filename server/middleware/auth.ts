@@ -98,3 +98,37 @@ export const requireRole = (allowedRoles: ReadonlyArray<UserRole>) => {
     return next();
   };
 };
+
+export const optionalAuth = async (
+  req: AuthRequest,
+  _res: Response,
+  next: NextFunction
+) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return next();
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) return next();
+
+  try {
+    const decodedToken = await adminAuth.verifyIdToken(token);
+    if (decodedToken.uid) {
+      req.user = decodedToken;
+      const email = decodedToken.email ?? `${decodedToken.uid}@no-email.local`;
+      const dbUser = await getOrCreateUser(
+        decodedToken.uid,
+        email,
+        decodedToken.name,
+        decodedToken.email_verified === true
+      );
+      if (dbUser.status !== 'suspended') {
+        req.dbUser = dbUser;
+      }
+    }
+  } catch {
+    // Em rotas públicas com autenticação opcional, ignora token inválido sem bloquear leitura pública.
+  }
+  return next();
+};
+

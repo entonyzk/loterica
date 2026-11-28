@@ -137,21 +137,98 @@ export const specialEvents = pgTable(
 
 /**
  * 5. DATA_SOURCES
- * Registro de fontes oficiais e status de validação antes de ingerir qualquer concurso.
+ * Registro de fontes oficiais, adaptadores e status de validação antes de ingerir qualquer concurso.
  */
 export const dataSources = pgTable('data_sources', {
   id: serial('id').primaryKey(),
   name: text('name').notNull().unique(),
-  sourceType: text('source_type').notNull(), // 'official_api' | 'official_portal' | 'manual_verified'
+  sourceType: text('source_type').notNull(), // 'official_api' | 'official_portal' | 'manual_verified' | 'file_import'
   endpointUrl: text('endpoint_url').notNull(),
+  adapterKey: text('adapter_key').notNull().default('manual'),
+  adapterVersion: text('adapter_version').notNull().default('1.0.0'),
+  documentationNote: text('documentation_note'),
   lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
   validationStatus: text('validation_status').notNull().default('unverified'), // 'unverified' | 'valid' | 'degraded' | 'offline'
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 /**
+ * 5B. DATASET_VERSIONS
+ * Versionamento rastreável da série histórica consolidada por modalidade (para invalidação de cache e auditoria estatística).
+ */
+export const datasetVersions = pgTable(
+  'dataset_versions',
+  {
+    id: serial('id').primaryKey(),
+    lotteryTypeId: integer('lottery_type_id')
+      .references(() => lotteryTypes.id, { onDelete: 'cascade' })
+      .notNull(),
+    versionNumber: integer('version_number').notNull().default(1),
+    versionTag: text('version_tag').notNull(),
+    contestsCount: integer('contests_count').notNull().default(0),
+    firstContestNumber: integer('first_contest_number'),
+    lastContestNumber: integer('last_contest_number'),
+    missingContestsCount: integer('missing_contests_count').notNull().default(0),
+    checksum: text('checksum').notNull(),
+    sourceSummary: jsonb('source_summary'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_dataset_version_number').on(table.lotteryTypeId, table.versionNumber),
+    index('idx_dataset_versions_lottery').on(table.lotteryTypeId, table.createdAt),
+    check('chk_dataset_version_positive', sql`${table.versionNumber} >= 1`),
+    check('chk_dataset_contests_non_negative', sql`${table.contestsCount} >= 0`),
+  ]
+);
+
+/**
+ * 5C. INGESTION_JOBS
+ * Registro de execuções de coleta/importação histórica com checkpoints para pausa e retomada.
+ */
+export const ingestionJobs = pgTable(
+  'ingestion_jobs',
+  {
+    id: serial('id').primaryKey(),
+    lotteryTypeId: integer('lottery_type_id')
+      .references(() => lotteryTypes.id, { onDelete: 'restrict' })
+      .notNull(),
+    dataSourceId: integer('data_source_id').references(() => dataSources.id, {
+      onDelete: 'set null',
+    }),
+    triggeredByUserId: integer('triggered_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    jobType: text('job_type').notNull(), // 'single_contest' | 'range' | 'full_history' | 'incremental' | 'csv_import' | 'xlsx_import'
+    sourceName: text('source_name').notNull(),
+    adapterKey: text('adapter_key').notNull(),
+    adapterVersion: text('adapter_version').notNull(),
+    status: text('status').notNull().default('pending'), // 'pending' | 'processing' | 'completed' | 'completed_with_warnings' | 'failed' | 'paused'
+    totalItems: integer('total_items').notNull().default(0),
+    processedItems: integer('processed_items').notNull().default(0),
+    insertedItems: integer('inserted_items').notNull().default(0),
+    skippedDuplicates: integer('skipped_duplicates').notNull().default(0),
+    warningItems: integer('warning_items').notNull().default(0),
+    errorItems: integer('error_items').notNull().default(0),
+    checkpointState: jsonb('checkpoint_state'),
+    summary: jsonb('summary'),
+    errorMessage: text('error_message'),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_ingestion_jobs_lottery_status').on(table.lotteryTypeId, table.status),
+    index('idx_ingestion_jobs_started').on(table.startedAt),
+    check('chk_ingestion_totals_non_negative', sql`${table.totalItems} >= 0 AND ${table.processedItems} >= 0`),
+  ]
+);
+
+/**
  * 6. CONTESTS
- * Concursos vinculados à modalidade, versão de regra vigente e fonte oficial verificada.
+ * Concursos vinculados à modalidade, versão de regra vigente, fonte oficial verificada e proveniência completa.
  */
 export const contests = pgTable(
   'contests',
@@ -169,9 +246,23 @@ export const contests = pgTable(
     contestNumber: integer('contest_number').notNull(),
     drawDate: timestamp('draw_date', { withTimezone: true }),
     status: text('status').notNull().default('pending_validation'), // 'scheduled' | 'verified' | 'pending_validation'
+    validationStatus: text('validation_status').notNull().default('pending_validation'), // 'valid' | 'pending_validation' | 'warning' | 'divergent' | 'rectified'
     resultSourceId: integer('result_source_id').references(() => dataSources.id, {
       onDelete: 'set null',
     }),
+    ingestionJobId: integer('ingestion_job_id').references(() => ingestionJobs.id, {
+      onDelete: 'set null',
+    }),
+    datasetVersionId: integer('dataset_version_id').references(() => datasetVersions.id, {
+      onDelete: 'set null',
+    }),
+    sourceUrl: text('source_url'),
+    adapterVersion: text('adapter_version'),
+    rawContentHash: text('raw_content_hash'),
+    collectedAt: timestamp('collected_at', { withTimezone: true }),
+    importedAt: timestamp('imported_at', { withTimezone: true }),
+    revisionCount: integer('revision_count').notNull().default(0),
+    extraData: jsonb('extra_data'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -179,7 +270,102 @@ export const contests = pgTable(
     uniqueIndex('uq_contest_lottery_number').on(table.lotteryTypeId, table.contestNumber),
     index('idx_contests_draw_date').on(table.lotteryTypeId, table.drawDate),
     index('idx_contests_status').on(table.status),
+    index('idx_contests_validation_status').on(table.lotteryTypeId, table.validationStatus),
+    index('idx_contests_source_collected').on(table.resultSourceId, table.collectedAt),
+    index('idx_contests_job').on(table.ingestionJobId),
     check('chk_contest_number_positive', sql`${table.contestNumber} >= 1`),
+    check('chk_contest_revision_non_negative', sql`${table.revisionCount} >= 0`),
+  ]
+);
+
+/**
+ * 6B. INGESTION_JOB_ITEMS
+ * Log granular por item processado em cada execução de ingestão.
+ */
+export const ingestionJobItems = pgTable(
+  'ingestion_job_items',
+  {
+    id: serial('id').primaryKey(),
+    jobId: integer('job_id')
+      .references(() => ingestionJobs.id, { onDelete: 'cascade' })
+      .notNull(),
+    contestNumber: integer('contest_number'),
+    rawRowIndex: integer('raw_row_index'),
+    outcome: text('outcome').notNull(), // 'inserted' | 'skipped_duplicate' | 'warning' | 'rejected' | 'divergent' | 'rectified'
+    validationStatus: text('validation_status').notNull(),
+    rawContentHash: text('raw_content_hash'),
+    message: text('message'),
+    rawPayload: jsonb('raw_payload'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_job_items_job').on(table.jobId, table.outcome),
+    index('idx_job_items_contest').on(table.contestNumber),
+  ]
+);
+
+/**
+ * 6C. CONTEST_REVISIONS
+ * Histórico imutável de revisões e retificações oficiais de concursos.
+ */
+export const contestRevisions = pgTable(
+  'contest_revisions',
+  {
+    id: serial('id').primaryKey(),
+    contestId: integer('contest_id')
+      .references(() => contests.id, { onDelete: 'cascade' })
+      .notNull(),
+    revisionNumber: integer('revision_number').notNull(),
+    changeType: text('change_type').notNull(), // 'initial_import' | 'official_rectification' | 'metadata_verification'
+    previousSnapshot: jsonb('previous_snapshot'),
+    newSnapshot: jsonb('new_snapshot').notNull(),
+    reason: text('reason').notNull(),
+    sourceUrl: text('source_url'),
+    rawContentHash: text('raw_content_hash'),
+    changedByUserId: integer('changed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_contest_revision_num').on(table.contestId, table.revisionNumber),
+    index('idx_contest_revisions_contest').on(table.contestId, table.createdAt),
+    check('chk_contest_revision_positive', sql`${table.revisionNumber} >= 1`),
+  ]
+);
+
+/**
+ * 6D. DATA_VALIDATION_ISSUES
+ * Ocorrências de integridade histórica: lacunas de numeração, divergências entre fontes e falhas de validação.
+ */
+export const dataValidationIssues = pgTable(
+  'data_validation_issues',
+  {
+    id: serial('id').primaryKey(),
+    lotteryTypeId: integer('lottery_type_id')
+      .references(() => lotteryTypes.id, { onDelete: 'cascade' })
+      .notNull(),
+    contestId: integer('contest_id').references(() => contests.id, { onDelete: 'set null' }),
+    ingestionJobId: integer('ingestion_job_id').references(() => ingestionJobs.id, {
+      onDelete: 'set null',
+    }),
+    contestNumber: integer('contest_number'),
+    issueType: text('issue_type').notNull(), // 'source_divergence' | 'missing_contest_gap' | 'invalid_numbers' | 'invalid_date' | 'rule_mismatch' | 'incomplete_prize_tiers' | 'duplicate_conflict'
+    severity: text('severity').notNull().default('warning'), // 'info' | 'warning' | 'error' | 'critical'
+    status: text('status').notNull().default('open'), // 'open' | 'resolved_kept_existing' | 'resolved_rectified' | 'ignored'
+    description: text('description').notNull(),
+    existingPayload: jsonb('existing_payload'),
+    incomingPayload: jsonb('incoming_payload'),
+    resolutionNotes: text('resolution_notes'),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_validation_issues_lottery_status').on(table.lotteryTypeId, table.status),
+    index('idx_validation_issues_type').on(table.issueType, table.severity),
   ]
 );
 
@@ -205,6 +391,7 @@ export const drawnNumbers = pgTable(
   (table) => [
     index('idx_drawn_numbers_contest').on(table.contestId),
     index('idx_drawn_numbers_value').on(table.numberValue),
+    index('idx_drawn_numbers_contest_value').on(table.contestId, table.numberValue),
     uniqueIndex('uq_drawn_non_positional_number')
       .on(table.contestId, table.drawGroup, table.numberValue)
       .where(sql`${table.isPositional} = false`),
@@ -403,6 +590,9 @@ export const lotteryTypesRelations = relations(lotteryTypes, ({ many }) => ({
   ruleVersions: many(lotteryRuleVersions),
   specialEvents: many(specialEvents),
   contests: many(contests),
+  datasetVersions: many(datasetVersions),
+  ingestionJobs: many(ingestionJobs),
+  validationIssues: many(dataValidationIssues),
   analyses: many(analysisHistory),
   simulations: many(simulations),
   backtestRuns: many(backtestRuns),
@@ -442,9 +632,56 @@ export const contestsRelations = relations(contests, ({ one, many }) => ({
     fields: [contests.resultSourceId],
     references: [dataSources.id],
   }),
+  ingestionJob: one(ingestionJobs, {
+    fields: [contests.ingestionJobId],
+    references: [ingestionJobs.id],
+  }),
+  datasetVersion: one(datasetVersions, {
+    fields: [contests.datasetVersionId],
+    references: [datasetVersions.id],
+  }),
   drawnNumbers: many(drawnNumbers),
   prizeTiers: many(prizeTiers),
+  revisions: many(contestRevisions),
+  validationIssues: many(dataValidationIssues),
   userBets: many(userBets),
+}));
+
+export const ingestionJobsRelations = relations(ingestionJobs, ({ one, many }) => ({
+  lotteryType: one(lotteryTypes, {
+    fields: [ingestionJobs.lotteryTypeId],
+    references: [lotteryTypes.id],
+  }),
+  dataSource: one(dataSources, {
+    fields: [ingestionJobs.dataSourceId],
+    references: [dataSources.id],
+  }),
+  items: many(ingestionJobItems),
+}));
+
+export const ingestionJobItemsRelations = relations(ingestionJobItems, ({ one }) => ({
+  job: one(ingestionJobs, {
+    fields: [ingestionJobItems.jobId],
+    references: [ingestionJobs.id],
+  }),
+}));
+
+export const contestRevisionsRelations = relations(contestRevisions, ({ one }) => ({
+  contest: one(contests, {
+    fields: [contestRevisions.contestId],
+    references: [contests.id],
+  }),
+}));
+
+export const dataValidationIssuesRelations = relations(dataValidationIssues, ({ one }) => ({
+  lotteryType: one(lotteryTypes, {
+    fields: [dataValidationIssues.lotteryTypeId],
+    references: [lotteryTypes.id],
+  }),
+  contest: one(contests, {
+    fields: [dataValidationIssues.contestId],
+    references: [contests.id],
+  }),
 }));
 
 export const drawnNumbersRelations = relations(drawnNumbers, ({ one }) => ({

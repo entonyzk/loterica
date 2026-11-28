@@ -57,6 +57,7 @@ REGISTERED_LOTTERY_SPECS: Dict[str, RegisteredLotterySpec] = {
     "dupla-sena": RegisteredLotterySpec(code="dupla-sena", math_model_type="multi_extraction", implemented=False),
     "dia-de-sorte": RegisteredLotterySpec(code="dia-de-sorte", math_model_type="extra_field_combinatorial", implemented=False),
     "super-sete": RegisteredLotterySpec(code="super-sete", math_model_type="positional_columns", implemented=False),
+    "mais-milionaria": RegisteredLotterySpec(code="mais-milionaria", math_model_type="extra_field_combinatorial", implemented=False),
 }
 
 MODEL_BY_LOTTERY_CODE: Dict[str, BaseLotteryMathModel] = {

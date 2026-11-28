@@ -1,14 +1,22 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
-import { contests, drawnNumbers, lotteryTypes, prizeTiers } from '../../../src/db/schema.ts';
+import {
+  contests,
+  dataSources,
+  drawnNumbers,
+  lotteryTypes,
+  prizeTiers,
+} from '../../../src/db/schema.ts';
 import { validateQuery } from '../../middleware/validate.ts';
 
 export const contestsRouter = Router();
 
 const listContestsSchema = z.object({
   lotteryId: z.coerce.number().int().positive().optional(),
+  contestNumber: z.coerce.number().int().positive().optional(),
+  page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
@@ -21,6 +29,18 @@ contestsRouter.get('/', validateQuery(listContestsSchema), async (req, res) => {
     if (query.lotteryId) {
       conditions.push(eq(contests.lotteryTypeId, query.lotteryId));
     }
+    if (query.contestNumber) {
+      conditions.push(eq(contests.contestNumber, query.contestNumber));
+    }
+
+    const whereClause = conditions.length ? and(...conditions) : undefined;
+    const offset = (query.page - 1) * query.limit;
+
+    const countRows = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(contests)
+      .where(whereClause);
+    const totalCount = countRows[0]?.total ?? 0;
 
     const rows = await db
       .select({
@@ -31,22 +51,54 @@ contestsRouter.get('/', validateQuery(listContestsSchema), async (req, res) => {
         contestNumber: contests.contestNumber,
         drawDate: contests.drawDate,
         status: contests.status,
+        validationStatus: contests.validationStatus,
+        sourceUrl: contests.sourceUrl,
+        rawContentHash: contests.rawContentHash,
+        collectedAt: contests.collectedAt,
+        importedAt: contests.importedAt,
+        revisionCount: contests.revisionCount,
+        sourceName: dataSources.name,
         updatedAt: contests.updatedAt,
       })
       .from(contests)
       .innerJoin(lotteryTypes, eq(contests.lotteryTypeId, lotteryTypes.id))
-      .where(conditions.length ? and(...conditions) : undefined)
+      .leftJoin(dataSources, eq(contests.resultSourceId, dataSources.id))
+      .where(whereClause)
       .orderBy(desc(contests.contestNumber))
-      .limit(query.limit);
+      .limit(query.limit)
+      .offset(offset);
+
+    const contestIds = rows.map((r) => r.id);
+    const numsRows =
+      contestIds.length > 0
+        ? await db
+            .select()
+            .from(drawnNumbers)
+            .where(inArray(drawnNumbers.contestId, contestIds))
+        : [];
+    const numsMap = new Map<number, number[]>();
+    for (const nr of numsRows) {
+      const arr = numsMap.get(nr.contestId) ?? [];
+      arr.push(nr.numberValue);
+      numsMap.set(nr.contestId, arr);
+    }
+
+    const enriched = rows.map((r) => ({
+      ...r,
+      numbers: (numsMap.get(r.id) ?? []).sort((a, b) => a - b),
+    }));
 
     return res.json({
-      hasVerifiedSourceData: rows.length > 0,
+      hasVerifiedSourceData: totalCount > 0,
       notice:
-        rows.length === 0
-          ? 'Nenhum concurso ingerido na Etapa 1. Resultados oficiais serão exibidos exclusivamente após validação de fonte oficial na Etapa 2.'
+        totalCount === 0
+          ? 'Nenhum concurso oficial ingerido até o momento. Utilize a Central de Dados (Admin) para importar arquivos CSV/XLSX ou sincronizar fontes oficiais.'
           : null,
-      total: rows.length,
-      items: rows,
+      total: totalCount,
+      page: query.page,
+      limit: query.limit,
+      totalPages: Math.max(1, Math.ceil(totalCount / query.limit)),
+      items: enriched,
     });
   } catch (error) {
     console.error('Failed to list contests:', error);
@@ -67,9 +119,21 @@ contestsRouter.get('/:id', async (req, res) => {
       });
     }
 
-    const rows = await db.select().from(contests).where(eq(contests.id, contestId)).limit(1);
-    const contest = rows[0];
-    if (!contest) {
+    const rows = await db
+      .select({
+        contest: contests,
+        lotteryName: lotteryTypes.name,
+        lotteryCode: lotteryTypes.code,
+        sourceName: dataSources.name,
+        sourceType: dataSources.sourceType,
+      })
+      .from(contests)
+      .innerJoin(lotteryTypes, eq(contests.lotteryTypeId, lotteryTypes.id))
+      .leftJoin(dataSources, eq(contests.resultSourceId, dataSources.id))
+      .where(eq(contests.id, contestId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) {
       return res.status(404).json({
         error: 'NOT_FOUND',
         message: 'Concurso não encontrado.',
@@ -79,17 +143,21 @@ contestsRouter.get('/:id', async (req, res) => {
     const numbers = await db
       .select()
       .from(drawnNumbers)
-      .where(eq(drawnNumbers.contestId, contest.id));
+      .where(eq(drawnNumbers.contestId, row.contest.id));
 
     const tiers = await db
       .select()
       .from(prizeTiers)
-      .where(eq(prizeTiers.contestId, contest.id));
+      .where(eq(prizeTiers.contestId, row.contest.id));
 
     return res.json({
-      ...contest,
-      drawnNumbers: numbers,
-      prizeTiers: tiers,
+      ...row.contest,
+      lotteryName: row.lotteryName,
+      lotteryCode: row.lotteryCode,
+      sourceName: row.sourceName,
+      sourceType: row.sourceType,
+      drawnNumbers: numbers.sort((a, b) => (a.drawOrder ?? a.numberValue) - (b.drawOrder ?? b.numberValue)),
+      prizeTiers: tiers.sort((a, b) => a.tierOrder - b.tierOrder),
     });
   } catch (error) {
     console.error('Failed to fetch contest details:', error);

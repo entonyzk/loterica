@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { DataCenterPanel } from './DataCenterPanel';
 
 interface OpenApiPathInfo {
   path: string;
@@ -100,14 +101,17 @@ export const AdminView: React.FC = () => {
     <div className="space-y-6">
       <div>
         <div className="flex items-center gap-2 text-xs text-neutral-400">
-          <span className="text-[#E5C158] font-medium">Estrutura Inicial</span>
+          <span className="text-[#E5C158] font-medium">Etapa 4 · Governança de Dados</span>
           <span aria-hidden="true">·</span>
-          <span>Governança RBAC, Fontes Oficiais e Contratos OpenAPI 3.1</span>
+          <span>Central de Dados, RBAC, Fontes Oficiais e Contratos OpenAPI 3.1</span>
         </div>
         <h1 className="mt-1 font-display text-2xl font-semibold text-[#F1F2F4]">
           Painel Administrativo e Arquitetura
         </h1>
       </div>
+
+      {/* Central de Dados LOTUS (Etapa 4) */}
+      <DataCenterPanel />
 
       {/* Fontes de Dados Protegidas por RBAC */}
       <section className="rounded-xl border border-white/8 bg-[#12141A] p-6">

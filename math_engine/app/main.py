@@ -21,6 +21,10 @@ from .core.contracts import (
     CombinationsGenerateRequest,
     HitProbabilityDetail,
     SpecializedProbabilityRequest,
+    StatisticsBaseRequest,
+    StatisticsComparePeriodsRequest,
+    StatisticsCooccurrencesRequest,
+    StatisticsFrequenciesRequest,
     TheoreticalProbabilityRequest,
     TheoreticalProbabilityResponse,
 )
@@ -29,6 +33,14 @@ from .models import (
     list_registered_models,
     resolve_lottery_model,
     validate_specialized_lottery_params,
+)
+from .statistics import (
+    compare_historical_periods,
+    compute_cooccurrences,
+    compute_contest_distributions,
+    compute_frequencies_and_chi_square,
+    compute_intervals_and_recency,
+    compute_statistics_overview,
 )
 
 app = FastAPI(
@@ -47,7 +59,7 @@ def health():
         "status": "ready",
         "service": "lotus-math-engine",
         "execution_source": "python_fastapi_engine",
-        "stage": "etapa-3-laboratorio-combinacoes",
+        "stage": "etapa-4-estatistica-descritiva-historica",
         "axiom": INDEPENDENCE_AXIOM_STATEMENT,
     }
 
@@ -364,3 +376,127 @@ def combinations_compare_endpoint(payload: CombinationsCompareRequest):
         raise HTTPException(status_code=501, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# --- Endpoints da Etapa 4: Estatística Descritiva Histórica ---
+
+
+@app.post("/v1/statistics/overview")
+def statistics_overview_endpoint(payload: StatisticsBaseRequest):
+    try:
+        return compute_statistics_overview(
+            lottery_code=payload.lottery_code,
+            universe_min=payload.universe_min,
+            universe_max=payload.universe_max,
+            drawn_count=payload.drawn_count,
+            contests=[c.model_dump() for c in payload.contests],
+            period_label=payload.period_label,
+            total_available_contests=payload.total_available_contests,
+            missing_contests_count=payload.missing_contests_count,
+            dataset_version=payload.dataset_version,
+            last_updated_at=payload.last_updated_at,
+            source_summary=payload.source_summary,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/statistics/frequencies")
+def statistics_frequencies_endpoint(payload: StatisticsFrequenciesRequest):
+    try:
+        return compute_frequencies_and_chi_square(
+            lottery_code=payload.lottery_code,
+            universe_min=payload.universe_min,
+            universe_max=payload.universe_max,
+            drawn_count=payload.drawn_count,
+            contests=[c.model_dump() for c in payload.contests],
+            period_label=payload.period_label,
+            total_available_contests=payload.total_available_contests,
+            missing_contests_count=payload.missing_contests_count,
+            dataset_version=payload.dataset_version,
+            last_updated_at=payload.last_updated_at,
+            source_summary=payload.source_summary,
+            sort_by=payload.sort_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/statistics/intervals")
+def statistics_intervals_endpoint(payload: StatisticsBaseRequest):
+    try:
+        return compute_intervals_and_recency(
+            lottery_code=payload.lottery_code,
+            universe_min=payload.universe_min,
+            universe_max=payload.universe_max,
+            drawn_count=payload.drawn_count,
+            contests=[c.model_dump() for c in payload.contests],
+            period_label=payload.period_label,
+            total_available_contests=payload.total_available_contests,
+            missing_contests_count=payload.missing_contests_count,
+            dataset_version=payload.dataset_version,
+            last_updated_at=payload.last_updated_at,
+            source_summary=payload.source_summary,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/statistics/distributions")
+def statistics_distributions_endpoint(payload: StatisticsBaseRequest):
+    try:
+        return compute_contest_distributions(
+            lottery_code=payload.lottery_code,
+            universe_min=payload.universe_min,
+            universe_max=payload.universe_max,
+            drawn_count=payload.drawn_count,
+            contests=[c.model_dump() for c in payload.contests],
+            period_label=payload.period_label,
+            total_available_contests=payload.total_available_contests,
+            missing_contests_count=payload.missing_contests_count,
+            dataset_version=payload.dataset_version,
+            last_updated_at=payload.last_updated_at,
+            source_summary=payload.source_summary,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/statistics/cooccurrences")
+def statistics_cooccurrences_endpoint(payload: StatisticsCooccurrencesRequest):
+    try:
+        return compute_cooccurrences(
+            lottery_code=payload.lottery_code,
+            universe_min=payload.universe_min,
+            universe_max=payload.universe_max,
+            drawn_count=payload.drawn_count,
+            contests=[c.model_dump() for c in payload.contests],
+            focus_number=payload.focus_number,
+            top_limit=payload.top_limit,
+            include_triples=payload.include_triples,
+            period_label=payload.period_label,
+            total_available_contests=payload.total_available_contests,
+            missing_contests_count=payload.missing_contests_count,
+            dataset_version=payload.dataset_version,
+            last_updated_at=payload.last_updated_at,
+            source_summary=payload.source_summary,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/statistics/compare-periods")
+def statistics_compare_periods_endpoint(payload: StatisticsComparePeriodsRequest):
+    try:
+        return compare_historical_periods(
+            lottery_code=payload.lottery_code,
+            universe_min=payload.universe_min,
+            universe_max=payload.universe_max,
+            drawn_count=payload.drawn_count,
+            periods=[{"label": p.label, "contests": [c.model_dump() for c in p.contests]} for p in payload.periods],
+            dataset_version=payload.dataset_version,
+            last_updated_at=payload.last_updated_at,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+

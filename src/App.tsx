@@ -22,6 +22,7 @@ import { CombinationsLabView } from './modules/combinations/CombinationsLabView'
 import { HistoryView } from './modules/contests/HistoryView';
 import { LotteriesView } from './modules/lotteries/LotteriesView';
 import { MathLabView } from './modules/probabilities/MathLabView';
+import { StatisticsLabView } from './modules/statistics/StatisticsLabView';
 import { LotusLogo } from './modules/ui/LotusLogo';
 import { OfflineIndicator } from './modules/ui/OfflineIndicator';
 import { OverviewDashboard, type NavSectionId } from './modules/ui/OverviewDashboard';
@@ -39,7 +40,7 @@ interface MenuItem {
 const MAIN_MENU: MenuItem[] = [
   { id: 'inicio', label: 'Início', icon: Home },
   { id: 'loterias', label: 'Loterias', icon: Layers },
-  { id: 'estatisticas', label: 'Estatísticas', icon: BarChart3, planned: true },
+  { id: 'estatisticas', label: 'Estatísticas', icon: BarChart3 },
   { id: 'laboratorio', label: 'Laboratório matemático', icon: Cpu },
   { id: 'combinacoes', label: 'Laboratório de Combinações', icon: Sigma },
   { id: 'simulador', label: 'Simulador', icon: Activity, planned: true },
@@ -286,7 +287,7 @@ const LotusShell: React.FC = () => {
             {activeSection === 'conta' && <AccountView />}
             {activeSection === 'admin' && <AdminView />}
             {activeSection === 'estatisticas' && (
-              <PlannedModuleView spec={PLANNED_MODULES.estatisticas} />
+              <StatisticsLabView onNavigate={navigateTo} />
             )}
             {activeSection === 'simulador' && (
               <PlannedModuleView spec={PLANNED_MODULES.simulador} />

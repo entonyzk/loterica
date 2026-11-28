@@ -13,12 +13,14 @@ import {
 import { adminRouter } from './server/modules/admin/router.ts';
 import { isGeminiConfigured } from './server/modules/ai/gemini-service.ts';
 import { contestsRouter } from './server/modules/contests/router.ts';
+import { adminIngestionRouter } from './server/modules/ingestion/router.ts';
 import { lotteriesRouter } from './server/modules/lotteries/router.ts';
 import {
   MATHEMATICAL_INDEPENDENCE_AXIOM,
   getMathEngineArchitectureStatus,
 } from './server/modules/math-bridge/client.ts';
 import { mathRouter } from './server/modules/math-bridge/router.ts';
+import { statisticsRouter } from './server/modules/statistics/router.ts';
 import { usersRouter } from './server/modules/users/router.ts';
 import { buildOpenApiSpec } from './server/openapi.ts';
 
@@ -37,7 +39,14 @@ export function createApp() {
   // Política CORS estrita (aceita same-origin e origens autorizadas em CORS_ORIGIN / APP_URL)
   app.use(cors(buildCorsOptionsDelegate(isProd)));
 
-  app.use(express.json({ limit: '256kb' }));
+  const ingestionJsonParser = express.json({ limit: '8mb' });
+  const defaultJsonParser = express.json({ limit: '256kb' });
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/admin/ingestion')) {
+      return ingestionJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   const generalApiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -70,7 +79,7 @@ export function createApp() {
     res.json({
       service: 'lotus-ai-api',
       status: 'operational',
-      stage: 'Etapa 3 — Laboratório Avançado de Combinações',
+      stage: 'Etapa 4 — Ingestão Histórica e Estatística Descritiva',
       environment: isProd ? 'production' : 'development',
       database: 'postgresql-cloudsql',
       axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
@@ -89,11 +98,13 @@ export function createApp() {
 
   app.use('/api/lotteries', lotteriesRouter);
   app.use('/api/contests', contestsRouter);
+  app.use('/api/statistics', statisticsRouter);
   app.use('/api/users', usersRouter);
+  app.use('/api/admin/ingestion', adminIngestionRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/math', mathRouter);
 
-  // --- Contratos Planejados (Etapas 2+) — Retornam 501 explícito, nunca resultados simulados ---
+  // --- Contratos Planejados (Etapa 5+) — Retornam 501 explícito, nunca resultados simulados ---
   const plannedHandler = (targetStage: string, description: string) => {
     return (_req: Request, res: Response) => {
       res.status(501).json({
@@ -105,25 +116,18 @@ export function createApp() {
     };
   };
 
-  app.get(
-    '/api/statistics/:lotteryId',
-    plannedHandler(
-      'Etapa 3',
-      'Módulo de estatísticas históricas planejado para a Etapa 3 após ingestão verificada na Etapa 2.'
-    )
-  );
   app.post(
     '/api/simulations',
     plannedHandler(
-      'Etapa 4',
-      'Motor de simulações Monte Carlo planejado para a Etapa 4.'
+      'Etapa 5',
+      'Motor de simulações Monte Carlo planejado para a Etapa 5.'
     )
   );
   app.post(
     '/api/analyses',
     plannedHandler(
-      'Etapa 3',
-      'Registro de análises probabilísticas planejado para a Etapa 3.'
+      'Etapa 5',
+      'Motor unificado de simulações e backtesting planejado para a Etapa 5.'
     )
   );
 

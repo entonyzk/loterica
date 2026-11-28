@@ -1,8 +1,8 @@
-import { count, eq } from 'drizzle-orm';
+import { count, desc, eq } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
-import { analysisHistory, simulations, userBets, users } from '../../../src/db/schema.ts';
+import { analysisHistory, lotteryTypes, simulations, userBets, users } from '../../../src/db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/validate.ts';
 
@@ -139,3 +139,37 @@ usersRouter.get('/:userId/profile', requireAuth, async (req: AuthRequest, res) =
     profile: sanitizeProfile(dbUser),
   });
 });
+
+usersRouter.get('/analyses', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser;
+    if (!dbUser) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Usuário não autenticado.' });
+    }
+    const items = await db
+      .select({
+        id: analysisHistory.id,
+        lotteryTypeId: analysisHistory.lotteryTypeId,
+        lotteryName: lotteryTypes.name,
+        lotteryCode: lotteryTypes.code,
+        analysisType: analysisHistory.analysisType,
+        parameters: analysisHistory.parameters,
+        resultSummary: analysisHistory.resultSummary,
+        executedAt: analysisHistory.executedAt,
+      })
+      .from(analysisHistory)
+      .innerJoin(lotteryTypes, eq(analysisHistory.lotteryTypeId, lotteryTypes.id))
+      .where(eq(analysisHistory.userId, dbUser.id))
+      .orderBy(desc(analysisHistory.executedAt))
+      .limit(30);
+
+    return res.json({ total: items.length, items });
+  } catch (error) {
+    console.error('Failed to load user analyses history:', error);
+    return res.status(500).json({
+      error: 'DATABASE_ERROR',
+      message: 'Não foi possível consultar histórico de análises.',
+    });
+  }
+});
+

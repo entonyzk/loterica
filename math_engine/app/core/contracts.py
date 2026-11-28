@@ -308,3 +308,78 @@ class CombinationsCompareRequest(BaseModel):
     price_source: Optional[StrictStr] = Field(default=None, max_length=512)
     strategies: List[StrategySpecInput] = Field(..., min_length=1, max_length=5)
 
+
+# --- Contratos da Etapa 4: Estatística Descritiva Histórica ---
+
+
+class StatisticsContestItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contest_number: StrictInt = Field(..., ge=1)
+    draw_date: Optional[StrictStr] = Field(default=None, max_length=64)
+    numbers: List[StrictInt] = Field(..., min_length=1, max_length=50)
+    validation_status: StrictStr = Field(default="valid", max_length=32)
+    source_name: Optional[StrictStr] = Field(default=None, max_length=160)
+
+
+class StatisticsBaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: StrictStr = Field(..., min_length=2, max_length=64)
+    universe_min: StrictInt = Field(default=1, ge=0, le=1000)
+    universe_max: StrictInt = Field(..., ge=1, le=1000)
+    drawn_count: StrictInt = Field(..., ge=1, le=100)
+    period_label: StrictStr = Field(default="Histórico completo", min_length=1, max_length=120)
+    total_available_contests: Optional[StrictInt] = Field(default=None, ge=0)
+    missing_contests_count: StrictInt = Field(default=0, ge=0)
+    dataset_version: Optional[StrictStr] = Field(default=None, max_length=128)
+    last_updated_at: Optional[StrictStr] = Field(default=None, max_length=64)
+    source_summary: Optional[Dict[str, Any]] = None
+    contests: List[StatisticsContestItem] = Field(default_factory=list, max_length=25_000)
+
+    @model_validator(mode="after")
+    def validate_universe_bounds(self) -> "StatisticsBaseRequest":
+        if self.universe_max < self.universe_min:
+            raise ValueError("universe_max deve ser >= universe_min.")
+        universe_size = self.universe_max - self.universe_min + 1
+        if self.drawn_count > universe_size:
+            raise ValueError("drawn_count não pode exceder o tamanho do universo.")
+        return self
+
+
+class StatisticsFrequenciesRequest(StatisticsBaseRequest):
+    sort_by: Literal["number_asc", "freq_desc", "freq_asc"] = "number_asc"
+
+
+class StatisticsCooccurrencesRequest(StatisticsBaseRequest):
+    focus_number: Optional[StrictInt] = Field(default=None, ge=0, le=1000)
+    top_limit: StrictInt = Field(default=30, ge=1, le=100)
+    include_triples: StrictBool = True
+
+
+class StatisticsPeriodSliceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: StrictStr = Field(..., min_length=1, max_length=120)
+    contests: List[StatisticsContestItem] = Field(default_factory=list, max_length=25_000)
+
+
+class StatisticsComparePeriodsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: StrictStr = Field(..., min_length=2, max_length=64)
+    universe_min: StrictInt = Field(default=1, ge=0, le=1000)
+    universe_max: StrictInt = Field(..., ge=1, le=1000)
+    drawn_count: StrictInt = Field(..., ge=1, le=100)
+    dataset_version: Optional[StrictStr] = Field(default=None, max_length=128)
+    last_updated_at: Optional[StrictStr] = Field(default=None, max_length=64)
+    periods: List[StatisticsPeriodSliceInput] = Field(..., min_length=2, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> "StatisticsComparePeriodsRequest":
+        if self.universe_max < self.universe_min:
+            raise ValueError("universe_max deve ser >= universe_min.")
+        universe_size = self.universe_max - self.universe_min + 1
+        if self.drawn_count > universe_size:
+            raise ValueError("drawn_count não pode exceder o tamanho do universo.")
+        return self

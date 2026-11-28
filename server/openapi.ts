@@ -9,9 +9,9 @@ export function buildOpenApiSpec() {
     openapi: '3.1.0',
     info: {
       title: 'LOTUS AI REST API',
-      version: '3.0.0-stage3',
+      version: '4.0.0-stage4',
       description:
-        'Contratos REST da plataforma LOTUS AI (Etapa 3 — Laboratório Avançado de Combinações). Rotas implementadas e rotas planejadas para etapas futuras estão explicitamente distinguidas via `x-lotus-status`.',
+        'Contratos REST da plataforma LOTUS AI (Etapa 4 — Ingestão Histórica, Proveniência e Estatística Descritiva). Rotas implementadas e rotas planejadas (Etapa 5+) estão explicitamente distinguidas via `x-lotus-status`.',
     },
     servers: [
       {
@@ -129,14 +129,16 @@ export function buildOpenApiSpec() {
       },
       '/api/contests': {
         get: {
-          summary: 'Consulta concursos oficiais verificados (vazio até ingestão na Etapa 2)',
+          summary: 'Consulta concursos oficiais verificados paginados com dezenas e proveniência',
           'x-lotus-status': 'implemented',
           parameters: [
             { name: 'lotteryId', in: 'query', schema: { type: 'integer' } },
+            { name: 'contestNumber', in: 'query', schema: { type: 'integer' } },
+            { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1 } },
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 100 } },
           ],
           responses: {
-            '200': { description: 'Lista de concursos verificados' },
+            '200': { description: 'Lista paginada de concursos e metadados de proveniência' },
             '400': { description: 'Parâmetros inválidos' },
           },
         },
@@ -339,39 +341,153 @@ export function buildOpenApiSpec() {
           },
         },
       },
+      '/api/admin/ingestion/overview': {
+        get: {
+          summary: 'Etapa 4 — Visão consolidada da Central de Dados (modalidades, datasets e lacunas)',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Resumo por modalidade e fontes cadastradas' } },
+        },
+      },
+      '/api/admin/ingestion/jobs': {
+        get: {
+          summary: 'Etapa 4 — Histórico e checkpoints de jobs de ingestão',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Lista de execuções de ingestão' } },
+        },
+      },
+      '/api/admin/ingestion/preview': {
+        post: {
+          summary: 'Etapa 4 — Pré-visualização e detecção de colunas de arquivo CSV/XLSX',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Cabeçalhos, mapeamento sugerido e amostra validada' } },
+        },
+      },
+      '/api/admin/ingestion/import': {
+        post: {
+          summary: 'Etapa 4 — Importação administrativa transacional de CSV/XLSX com idempotência',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Resumo do job executado e versão de dataset' } },
+        },
+      },
+      '/api/admin/ingestion/sync': {
+        post: {
+          summary: 'Etapa 4 — Sincronização oficial via adaptador isolado da CAIXA (unitário, faixa, incremental ou completo)',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Resultado da sincronização validada' } },
+        },
+      },
+      '/api/admin/ingestion/jobs/{id}/resume': {
+        post: {
+          summary: 'Etapa 4 — Retoma job de ingestão pausado a partir do checkpoint salvo',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Progresso atualizado do job retomado' } },
+        },
+      },
+      '/api/admin/ingestion/quality': {
+        get: {
+          summary: 'Etapa 4 — Relatório de lacunas, divergências entre fontes e falhas de validação',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Lista de ocorrências de qualidade de dados' } },
+        },
+      },
+      '/api/admin/ingestion/issues/{id}/resolve': {
+        post: {
+          summary: 'Etapa 4 — Revisão administrativa de divergência (manter atual ou retificar com revisão imutável)',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Ocorrência resolvida' } },
+        },
+      },
+      '/api/admin/ingestion/revisions': {
+        get: {
+          summary: 'Etapa 4 — Histórico imutável de revisões e retificações de concursos',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: { '200': { description: 'Lista de revisões registradas' } },
+        },
+      },
       '/api/statistics/{lotteryId}': {
         get: {
-          summary: 'Estatísticas descritivas históricas (Planejado — Etapa 3)',
-          'x-lotus-status': 'planned',
-          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'integer' } }],
+          summary: 'Etapa 4 — Visão geral de estatísticas descritivas históricas via Python',
+          'x-lotus-status': 'implemented',
+          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'string' } }],
           responses: {
-            '501': { description: 'Endpoint planejado para Etapa 3 após ingestão histórica na Etapa 2' },
+            '200': { description: 'Estatísticas descritivas completas ou indicação explícita de amostra vazia' },
+            '409': { description: 'Modalidade aguardando regras verificadas' },
+            '503': { description: 'Motor estatístico Python indisponível' },
           },
+        },
+      },
+      '/api/statistics/{lotteryId}/frequencies': {
+        get: {
+          summary: 'Etapa 4 — Frequências absolutas/relativas e Teste Qui-Quadrado de aderência',
+          'x-lotus-status': 'implemented',
+          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Tabela de frequências e teste Qui-Quadrado' } },
+        },
+      },
+      '/api/statistics/{lotteryId}/intervals': {
+        get: {
+          summary: 'Etapa 4 — Intervalos entre aparições e recência descritiva (não preditiva)',
+          'x-lotus-status': 'implemented',
+          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Intervalos observados e explicação de independência' } },
+        },
+      },
+      '/api/statistics/{lotteryId}/distributions': {
+        get: {
+          summary: 'Etapa 4 — Distribuições de paridade, soma, amplitude, faixas, consecutivas e terminações',
+          'x-lotus-status': 'implemented',
+          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Distribuições estatísticas da série histórica' } },
+        },
+      },
+      '/api/statistics/{lotteryId}/cooccurrences': {
+        get: {
+          summary: 'Etapa 4 — Coocorrência de pares e trincas vs. esperado teórico',
+          'x-lotus-status': 'implemented',
+          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Pares, trincas e associações de dezena foco' } },
+        },
+      },
+      '/api/statistics/{lotteryId}/compare-periods': {
+        post: {
+          summary: 'Etapa 4 — Comparador estatístico entre 2 a 4 recortes de períodos históricos',
+          'x-lotus-status': 'implemented',
+          parameters: [{ name: 'lotteryId', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Comparativo multi-período com deltas e alertas de amostra' } },
         },
       },
       '/api/simulations': {
         post: {
-          summary: 'Submissão de simulação Monte Carlo com semente reproduzível (Planejado — Etapa 4)',
+          summary: 'Submissão de simulação Monte Carlo com semente reproduzível (Planejado — Etapa 5)',
           'x-lotus-status': 'planned',
           security: [{ BearerFirebaseJWT: [] }],
           responses: {
-            '501': { description: 'Endpoint planejado para Etapa 4' },
+            '501': { description: 'Endpoint planejado para Etapa 5' },
           },
         },
       },
       '/api/analyses': {
         post: {
-          summary: 'Execução de análise probabilística e registro em histórico (Planejado — Etapa 3)',
+          summary: 'Execução unificada de backtesting e simulações (Planejado — Etapa 5)',
           'x-lotus-status': 'planned',
           security: [{ BearerFirebaseJWT: [] }],
           responses: {
-            '501': { description: 'Endpoint planejado para Etapa 3' },
+            '501': { description: 'Endpoint planejado para Etapa 5' },
           },
         },
       },
     },
     'x-lotus-architecture': {
-      stage: 'Etapa 3',
+      stage: 'Etapa 4',
       axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
       mathEngine: getMathEngineArchitectureStatus(),
       geminiConfigured: isGeminiConfigured(),

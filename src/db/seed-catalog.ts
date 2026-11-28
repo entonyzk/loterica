@@ -90,6 +90,15 @@ export const INITIAL_LOTTERY_CATALOG = [
     preparedModelType: 'positional_columns',
     verifiedRulesLoaded: false,
   },
+  {
+    code: 'mais-milionaria',
+    name: '+Milionária',
+    description:
+      'Modalidade de duas matrizes (dezenas principais + trevos da sorte) preparada no modelo `extra_field_combinatorial` aguardando verificação documental de regras.',
+    status: 'awaiting_rules',
+    preparedModelType: 'extra_field_combinatorial',
+    verifiedRulesLoaded: false,
+  },
 ] as const;
 
 export const VERIFIED_RULE_VERSIONS_SEED: Array<{
@@ -308,13 +317,31 @@ export const INITIAL_DATA_SOURCES = [
     name: 'Loterias Caixa — Portal Oficial',
     sourceType: 'official_portal',
     endpointUrl: 'https://loterias.caixa.gov.br',
+    adapterKey: 'caixa_portal',
+    adapterVersion: '1.0.0',
+    documentationNote:
+      'Portal público oficial das Loterias Caixa. Utilizado como referência documental de regras e tarifas.',
     validationStatus: 'valid',
   },
   {
-    name: 'API Oficial Loterias Caixa (A Validar Etapa 3)',
+    name: 'CAIXA Loterias — API Portal (Adaptador Isolado)',
     sourceType: 'official_api',
     endpointUrl: 'https://servicebus2.caixa.gov.br/portaldeloterias/api',
+    adapterKey: 'caixa_portal_api',
+    adapterVersion: '1.0.0',
+    documentationNote:
+      'Endpoint JSON utilizado pelo portal oficial da CAIXA. Não possui garantia de SLA pública nem estabilidade contratual; isolado no adaptador `caixa-portal-provider.ts` com retries, backoff e controle de taxa.',
     validationStatus: 'unverified',
+  },
+  {
+    name: 'Importação Administrativa CSV/XLSX',
+    sourceType: 'file_import',
+    endpointUrl: 'local://admin/ingestion/import',
+    adapterKey: 'tabular_file_import',
+    adapterVersion: '1.0.0',
+    documentationNote:
+      'Importador administrativo para planilhas oficiais baixadas do portal da Caixa ou arquivos estruturados CSV/XLSX com mapeamento auditável de colunas.',
+    validationStatus: 'valid',
   },
 ] as const;
 
@@ -454,9 +481,19 @@ export async function ensureInitialCatalogSeeded() {
           name: src.name,
           sourceType: src.sourceType,
           endpointUrl: src.endpointUrl,
+          adapterKey: src.adapterKey,
+          adapterVersion: src.adapterVersion,
+          documentationNote: src.documentationNote,
           validationStatus: src.validationStatus,
         })
-        .onConflictDoNothing({ target: dataSources.name });
+        .onConflictDoUpdate({
+          target: dataSources.name,
+          set: {
+            adapterKey: src.adapterKey,
+            adapterVersion: src.adapterVersion,
+            documentationNote: src.documentationNote,
+          },
+        });
     }
   } catch (error) {
     console.error('Database query failed in ensureInitialCatalogSeeded:', error);

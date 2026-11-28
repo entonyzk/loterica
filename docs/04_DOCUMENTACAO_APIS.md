@@ -17,26 +17,65 @@ Authorization: Bearer <FIREBASE_ID_TOKEN>
   "details": [{ "path": "limit", "message": "Expected number" }]
 }
 ```
-Códigos padronizados: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED / INVALID_TOKEN`, `403 FORBIDDEN / ACCOUNT_SUSPENDED`, `404 NOT_FOUND`, `429 RATE_LIMIT_EXCEEDED`, `500 DATABASE_ERROR`, `501 NOT_IMPLEMENTED` (para contratos planejados).
+Códigos padronizados: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED / INVALID_TOKEN`, `403 FORBIDDEN / ACCOUNT_SUSPENDED`, `404 NOT_FOUND`, `409 MODALITY_AWAITING_CONFIGURATION`, `422 MATH_ENGINE_VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `500 DATABASE_ERROR`, `501 NOT_IMPLEMENTED`, `502 MATH_ENGINE_INTEGRITY_ERROR`, `503 MATH_ENGINE_UNAVAILABLE`, `504 MATH_ENGINE_TIMEOUT`.
 
-## Endpoints Implementados e Testados (Etapa 1)
+## Endpoints Implementados (Etapas 1 a 4)
 
+### Fundação, Catálogo e Concursos
 | Método | Rota | Autenticação | Descrição |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | Pública | Status da API, axioma matemático e fronteiras do motor Python/Gemini |
+| `GET` | `/api/health` | Pública | Status da API, etapa atual, axioma e saúde do motor Python/Gemini |
 | `GET` | `/api/docs/openapi.json` | Pública | Documento OpenAPI 3.1 completo |
-| `GET` | `/api/lotteries` | Pública | Lista modalidades cadastradas no PostgreSQL e eventos especiais vinculados (filtro opcional `?status=`) |
-| `GET` | `/api/lotteries/:id` | Pública | Detalhes de modalidade por ID numérico ou slug (`mega-sena`, `lotofacil`, etc.) |
-| `GET` | `/api/contests` | Pública | Lista concursos oficiais verificados (retorna vazio na Etapa 1 até ingestão na Etapa 2) |
-| `GET` | `/api/contests/:id` | Pública | Detalhes de concurso, dezenas sorteadas e faixas de premiação |
-| `GET` | `/api/users/profile` | Bearer JWT | Perfil sincronizado na tabela `users` e contadores de atividade |
-| `GET` | `/api/admin/data-sources` | Bearer JWT + RBAC (`admin`, `super_admin`) | Lista fontes de dados oficiais e registra leitura em `audit_logs` |
-| `GET` | `/api/admin/audit-logs` | Bearer JWT + RBAC (`admin`, `super_admin`) | Consulta os últimos 50 registros de auditoria |
+| `GET` | `/api/lotteries` | Pública | Lista modalidades e eventos especiais vinculados (filtro `?status=`) |
+| `GET` | `/api/lotteries/:id` | Pública | Detalhes de modalidade e versões de regras (suporta `?referenceDate=`) |
+| `GET` | `/api/contests` | Pública | Lista paginada (`page`, `limit`, `lotteryId`, `contestNumber`) com dezenas e proveniência |
+| `GET` | `/api/contests/:id` | Pública | Detalhes completos do concurso, `drawnNumbers`, `prizeTiers`, hash bruto e origem |
 
-## Endpoints Planejados (Retornam `501 NOT_IMPLEMENTED` na Etapa 1)
+### Motor Matemático e Laboratório de Combinações (Etapas 2–3)
+| Método | Rota | Autenticação | Descrição |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/math/python/health` | Pública | Saúde do microsserviço Python FastAPI |
+| `POST` | `/api/math/local/theoretical` | Pública | Distribuição hipergeométrica em Node.js (`BigInt`) |
+| `POST` | `/api/math/local/specialized` | Pública | Análise especializada local (auditoria/referência) |
+| `POST` | `/api/math/python/theoretical` | Pública | Distribuição teórica via motor Python |
+| `POST` | `/api/math/python/specialized` | Pública | Análise especializada Mega-Sena/Lotofácil via Python |
+| `POST` | `/api/math/python/combinations/analyze` | Pública | Análise de universo restrito, fixas/excluídas e orçamento via Python |
+| `POST` | `/api/math/python/combinations/coverage` | Pública | Cobertura combinatória exata via Python |
+| `POST` | `/api/math/python/combinations/generate` | Pública | Geração controlada de combinações via Python |
+| `POST` | `/api/math/python/combinations/compare` | Pública | Comparação entre até 5 estratégias via Python |
+
+### Estatística Descritiva Histórica (Etapa 4)
+| Método | Rota | Autenticação | Descrição |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/statistics/:lotteryId` | Pública (Opcional JWT para `saveToHistory`) | Visão consolidada descritiva via Python + cache versionado |
+| `GET` | `/api/statistics/:lotteryId/frequencies` | Pública (Opcional JWT) | Frequências absolutas/relativas e teste Qui-Quadrado |
+| `GET` | `/api/statistics/:lotteryId/intervals` | Pública (Opcional JWT) | Atrasos, recência e intervalos entre ocorrências |
+| `GET` | `/api/statistics/:lotteryId/distributions` | Pública (Opcional JWT) | Paridade, soma, amplitude, décadas, consecutivos e terminações |
+| `GET` | `/api/statistics/:lotteryId/cooccurrences` | Pública (Opcional JWT) | Pares, trincas e associações de dezena foco (`focusNumber`) |
+| `POST` | `/api/statistics/:lotteryId/compare-periods` | Pública (Opcional JWT) | Comparação descritiva entre 2 e 4 recortes históricos |
+
+### Usuários e Administração / Central de Dados (RBAC)
+| Método | Rota | Autenticação | Descrição |
+| :--- | :--- | :--- | :--- |
+| `GET/PATCH` | `/api/users/profile` | Bearer JWT | Perfil sincronizado em `users` e contadores de atividade |
+| `GET` | `/api/users/:userId/profile` | Bearer JWT | Consulta isolada do próprio perfil (`403` para outro ID) |
+| `GET` | `/api/users/analyses` | Bearer JWT | Histórico de análises estatísticas salvas em `analysis_history` |
+| `GET` | `/api/admin/data-sources` | Bearer JWT + Admin | Lista fontes oficiais cadastradas |
+| `GET` | `/api/admin/audit-logs` | Bearer JWT + Admin | Consulta logs administrativos |
+| `GET` | `/api/admin/ingestion/overview` | Bearer JWT + Admin | Inventário histórico por modalidade, datasets e fontes |
+| `GET` | `/api/admin/ingestion/jobs` | Bearer JWT + Admin | Histórico de jobs de ingestão |
+| `GET` | `/api/admin/ingestion/quality` | Bearer JWT + Admin | Divergências, lacunas e ocorrências de validação |
+| `GET` | `/api/admin/ingestion/revisions` | Bearer JWT + Admin | Histórico de revisões de concursos (`contest_revisions`) |
+| `POST` | `/api/admin/ingestion/preview` | Bearer JWT + Admin | Pré-visualização e detecção de colunas CSV/XLSX |
+| `POST` | `/api/admin/ingestion/import` | Bearer JWT + Admin | Importação transacional em lote de arquivos CSV/XLSX |
+| `POST` | `/api/admin/ingestion/sync` | Bearer JWT + Admin | Sincronização explícita via adaptador oficial CAIXA |
+| `POST` | `/api/admin/ingestion/jobs/:id/pause` | Bearer JWT + Admin | Pausa job em execução |
+| `POST` | `/api/admin/ingestion/jobs/:id/resume` | Bearer JWT + Admin | Retoma job pausado a partir do `checkpoint_state` |
+| `POST` | `/api/admin/ingestion/issues/:id/resolve` | Bearer JWT + Admin | Resolve divergência (`keep_existing`, `rectify_with_incoming`, `ignore`) |
+
+## Endpoints Planejados (Retornam `501 NOT_IMPLEMENTED`)
 
 | Método | Rota | Etapa Prevista | Descrição |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/statistics/:lotteryId` | Etapa 3 | Frequências históricas descritivas e testes estatísticos |
-| `POST` | `/api/analyses` | Etapa 3 | Execução e persistência de análise probabilística |
-| `POST` | `/api/simulations` | Etapa 4 | Submissão de simulação Monte Carlo com `randomSeed` |
+| `POST` | `/api/analyses` | Etapa 5 | Submissão de análises avançadas/simulação |
+| `POST` | `/api/simulations` | Etapa 5 | Submissão de simulação Monte Carlo com `randomSeed` |

@@ -1,43 +1,31 @@
-# 11. Lista de Funcionalidades Implementadas (Até Etapa 3 — Laboratório Avançado de Combinações)
+# 11. Lista de Funcionalidades Implementadas (Até Etapa 4 — Ingestão Histórica e Estatística Descritiva)
 
-## 1. O que já funciona (Fundação Validada da Etapa 1 + Infraestrutura)
-1. **Identidade Visual e Shell Multiplataforma**
-   - Interface escura em preto e grafite (`#0A0B0E` / `#12141A`) com destaques em dourado (`#D4AF37`) e roxo (`#7C3AED`).
-   - Tipografia dedicada (`Plus Jakarta Sans`, `DM Sans`, `JetBrains Mono` com numerais tabulares).
-   - Navegação responsiva completa (Sidebar desktop + barra inferior mobile com alvos `>= 44px` e `safe-area-inset-bottom`).
-   - Suporte PWA completo (`vite-plugin-pwa`, manifest, Service Worker, `PWAInstallButton`, `OfflineIndicator`) e `capacitor.config.ts` preparado para Android.
-2. **Banco de Dados Cloud SQL PostgreSQL (14 Entidades + Vigência Temporal)**
-   - Schema relacional criado e migrado via Drizzle ORM (`users`, `lottery_types`, `lottery_rule_versions`, `special_events`, `data_sources`, `contests`, `drawn_numbers`, `prize_tiers`, `analysis_history`, `simulations`, `strategies`, `backtest_runs`, `user_bets`, `audit_logs`).
-   - Regras versionadas e verificadas da **Mega-Sena** (R$ 6,00 vigente desde 2025-07-10 + versão histórica R$ 5,00) e **Lotofácil** (R$ 3,50 vigente desde 2025-07-09 + versão histórica R$ 3,00), com seleção estrita por intervalo `[validFrom, validTo)` e concurso histórico.
-3. **Backend Express + Segurança + Contratos REST**
-   - Rotas ativas: `GET /api/health`, `GET /api/docs/openapi.json`, `GET /api/lotteries`, `GET /api/lotteries/:id`, `GET /api/contests`, `GET /api/contests/:id`, `POST /api/math/local/theoretical`, `POST /api/math/local/specialized`, `GET /api/math/python/health`, `POST /api/math/python/theoretical`, `POST /api/math/python/specialized`, `POST /api/math/python/combinations/analyze`, `POST /api/math/python/combinations/coverage`, `POST /api/math/python/combinations/generate`, `POST /api/math/python/combinations/compare`, `GET/PATCH /api/users/profile`, `GET /api/users/:userId/profile`, `GET /api/admin/data-sources`, `GET /api/admin/audit-logs`.
-   - Firebase Auth JWT (`requireAuth`), RBAC (`requireRole`), validação Zod (`validateBody`/`validateQuery`), Helmet, CORS e Rate Limit.
+## 1. Fundação e Infraestrutura (Etapa 1)
+1. **Identidade Visual e Shell Multiplataforma**: interface escura (`#0A0B0E`/`#12141A`), dourado `#D4AF37`, roxo `#7C3AED`, tipografia `JetBrains Mono` tabular, responsiva Web + PWA + Capacitor Android.
+2. **Banco de Dados Cloud SQL PostgreSQL (19 Entidades)**: 14 entidades iniciais da Etapa 1 + 5 entidades de governança histórica da Etapa 4 (`dataset_versions`, `ingestion_jobs`, `ingestion_job_items`, `contest_revisions`, `data_validation_issues`), com vigência temporal estrita `[validFrom, validTo)` em `lottery_rule_versions`.
+3. **Catálogo de Modalidades**: Mega-Sena e Lotofácil com regras e tarifas verificadas e ativas; Quina, Lotomania, Timemania, Dupla Sena, Dia de Sorte, Super Sete e **+Milionária** (`mais-milionaria`, adicionada na Etapa 4) em status `awaiting_rules` sem regras inventadas.
+4. **Segurança & RBAC**: Firebase Auth JWT, validação Zod, Helmet, CORS, Rate Limit e trilha `audit_logs`.
 
-## 2. O que foi implementado na Etapa 2 (Motor Matemático Especializado)
-1. **Motor Matemático Especializado (Python FastAPI `/math_engine` + Auditoria Node.js)**
-   - Aritmética racional exata (`fractions.Fraction` / `math.comb` em Python e `BigInt` em Node.js) para **Mega-Sena** ($N=60, k=6, m \in [6..20]$, Sena/Quina/Quadra) e **Lotofácil** ($N=25, k=15, m \in [15..20]$, 11–15 acertos).
-   - No modo **Por Modalidade**, `MathLabView.tsx` consulta exclusivamente `POST /api/math/python/specialized` (com estados explícitos de carregamento, erro e indisponibilidade `503`/`504`, sem fallback local silencioso). O modo **Parâmetros Livres** continua operando independentemente do catálogo.
-2. **Clareza nas Apostas Múltiplas (Separação A · B · C) e União Exata**
-   - Separa `P(H_volante = h)`, desdobramento em apostas simples embutidas (identidade de Vandermonde), `expected_embedded_wins_per_draw` e `at_least_one_win` com `triggering_volante_hits`.
-   - Comparação de jogos simples vs. múltiplas sem falsa independência (união exata $\bigcup_{i=1}^q E_i$ para combinações explícitas de 1 a 12 jogos, com `illustrative_independent_approximation` isolada como `is_exact: false`).
-3. **Validação Estrita de Modalidades no Serviço Python (`/v1/probabilities/specialized`)**
-   - Rejeita `lottery_code` desconhecido com HTTP 404, rejeita `generic-reference` na rota especializada (HTTP 422 Python / HTTP 400 Node.js) e valida parâmetros e `math_model_type` contra o registro oficial.
+## 2. Motor Matemático Especializado (Etapa 2)
+- Aritmética racional exata (`Fraction`/`math.comb` em Python + `BigInt` em Node.js) para Mega-Sena e Lotofácil, separação A·B·C nas múltiplas, união exata sem falsa independência e validação estrita de modalidades no `/math_engine`.
 
-## 3. O que foi implementado na Etapa 3 (Laboratório Avançado de Combinações + Correções de Auditoria)
-1. **Análise de Universo Restrito, Fixas/Excluídas e Orçamento (`/v1/combinations/analyze`)**
-   - `CombinationsLabView.tsx` com seletor de modalidade verificada (bloqueando modalidades `awaiting_rules` sem inventar parâmetros) e matriz numérica interativa para marcar dezenas **Fixas ($F$)**, **Excluídas ($E$)** e **Livres ($V$)**.
-   - Cálculo exato de $|\Omega_{\text{restrito}}| = \binom{N - |E| - |F|}{m - |F|}$, fator de redução, desdobramento em apostas simples e orçamento exato em centavos com data e fonte oficial da tarifa.
-   - Análise de conjunto submetido (`analyze_bet_set`): detecção de duplicatas, desperdício financeiro, interseções par-a-par, expansão exata em apostas simples distintas e rejeição estrita pré-cálculo de qualquer aposta que viole fixas, excluídas, duplicidades, limites $[1..N]$ ou contagem $m$.
-2. **Cobertura Combinatória Exata de Subconjuntos (`/v1/combinations/coverage`)**
-   - Contratos Python e Node.js recebem explicitamente `fixed_numbers` e `excluded_numbers` além de `pool_numbers`.
-   - Validação rigorosa pré-contagem: rejeita apostas com tamanho inválido, duplicadas, fora do universo, contendo excluídas, sem fixas obrigatórias ou fora do pool ativo (sem filtragem silenciosa).
-   - Razão exata `covered / total_pool_subsets`, flag `is_full_coverage_proven`, histograma de multiplicidade e aviso explícito de que cobertura de subconjuntos não equivale a garantia de premiação.
-3. **Gerador Controlado de Combinações (`/v1/combinations/generate`)**
-   - Suporta `exhaustive` (quando aplicável), `uniform_sampling`, `coverage_heuristic` e `combinatorial_search`, com semente reproduzível, filtros de composição (pares, soma, faixas, consecutivos, repetições), respeito estrito ao teto orçamentário e zero duplicatas geradas.
-   - Classificação explícita entre solução exata e heurística/amostragem (sem prometer cobertura mínima ótima comprovada quando heurística).
-4. **Comparador de Estratégias (`/v1/combinations/compare`)**
-   - Compara até 5 estratégias lado a lado, com suporte a restrições próprias por estratégia (`fixed_numbers`, `excluded_numbers`), teto de orçamento individual (`max_budget_cents`) e apostas explícitas opcionais.
-   - Valida integralmente todas as apostas explícitas e o custo efetivo contra o orçamento de cada estratégia **antes** de calcular probabilidades ou cobertura.
-   - Identifica universos heterogêneos (`has_heterogeneous_universes`, `coverage_comparable_with_baseline`, `universe_comparison_notice`) e omite delta enganoso em pontos percentuais (`null` / `"Universos distintos"`) quando o pool ativo ou `target_subset_size` diferem da estratégia base.
-   - Interface limpa resultados obsoletos em erro, exibe razões de rejeição por aposta/estratégia e desabilita submissão quando há violações locais.
+## 3. Laboratório Avançado de Combinações (Etapa 3)
+- Análise de universo restrito (Fixas/Excluídas/Livres), cálculo exato de cobertura combinatória de subconjuntos, gerador controlado com filtros/orçamento/semente e comparador de até 5 estratégias com validação completa pré-cálculo e bloqueio de deltas enganosos entre universos heterogêneos.
 
+## 4. Ingestão Histórica, Banco de Dados e Inteligência Estatística Descritiva (Etapa 4)
+1. **Proveniência e Versionamento de Datasets (`drizzle/0001_etapa4_ingestion_provenance.sql`)**:
+   - `contests` enriquecido com `validation_status`, `ingestion_job_id`, `dataset_version_id`, `source_url`, `adapter_version`, `raw_content_hash`, `collected_at`, `imported_at`, `revision_count` e `extra_data`.
+   - Snapshots de retificação em `contest_revisions` e checksums imutáveis em `dataset_versions`.
+2. **Ingestão Multi-Fonte (`server/modules/ingestion/`)**:
+   - **Adaptador Isolado CAIXA (`CaixaPortalLotteryProvider`)**: coleta explícita por concurso único, faixa, incremental ou histórico completo, com proteção SSRF (`servicebus2.caixa.gov.br` / `loterias.caixa.gov.br`), delay educado, backoff e tratamento explícito de 404/429/timeout.
+   - **Importação Tabular Auditada (`TabularFileLotteryProvider`)**: suporte a **CSV** (BOM UTF-8, detecção de delimitador `;`/`,`/`\t`, datas DD/MM/AAAA e moeda brasileira) e **XLSX OOXML binário** nativo via `node:zlib` (protegido contra ZIP-bomb até 5 MB / 25 MB descomprimidos), pré-visualização e mapeamento de colunas.
+   - **Integridade Histórica**: validação contra `lottery_rule_versions` ativa na `draw_date` (sem retroatividade), idempotência em duplicatas exatas, detecção de lacunas sequenciais, checkpoint para pausa/retomada (`POST /api/admin/ingestion/jobs/:id/resume`) e fila de divergências (`data_validation_issues`) sem sobrescrita silenciosa.
+3. **Motor Estatístico Descritivo Python (`/math_engine/app/statistics/descriptive.py`)**:
+   - Rotas `/v1/statistics/{overview,frequencies,intervals,distributions,cooccurrences,compare-periods}` integradas via `GET /api/statistics/:lotteryId/*` e `POST /api/statistics/:lotteryId/compare-periods`.
+   - Frequências absolutas/relativas/resíduos z, **Teste Qui-Quadrado de aderência à uniformidade** com correção hipergeométrica finita `(N-1)/(N-m)`, regra de Cochran e referência de Bonferroni.
+   - Atrasos/recência, distribuições estruturais (paridade, soma/quartis/bins, amplitude, décadas, consecutivos, terminações 0–9, metades), coocorrências (pares, trincas com trava de orçamento e dezena foco) e comparador entre 2 e 4 recortes temporais.
+   - Cache estatístico versionado invalidado automaticamente após ingestão ou retificação, além de gravação opcional em `analysis_history` (`GET /api/users/analyses`).
+4. **Interfaces Ativas**:
+   - **Laboratório Estatístico (`StatisticsLabView.tsx`)** com 5 sub-abas e estados completos (carregando, vazio, parcial com lacunas, aguardando regras `409`, motor Python indisponível `503` sem fallback local).
+   - **Central de Dados LOTUS (`DataCenterPanel.tsx` em `AdminView.tsx`)** protegida por RBAC para inventário, upload/preview/import CSV/XLSX, sync CAIXA, retomada de jobs e resolução auditada de divergências.
+   - **Histórico de Concursos (`HistoryView.tsx`)** com filtros, paginação, dezenas sorteadas, detalhes de proveniência (`rawContentHash`, `prize_tiers`) e histórico de análises do usuário.

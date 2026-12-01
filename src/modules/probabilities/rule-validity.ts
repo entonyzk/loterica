@@ -92,6 +92,8 @@ export function selectActiveVerifiedRuleVersion<T extends TemporalRuleCandidate>
   return sorted[0] ?? null;
 }
 
+export type TariffTemporalStatus = 'active' | 'future' | 'expired' | 'unverified';
+
 export interface TemporalTariffCandidate {
   id: number;
   versionNumber: number;
@@ -99,6 +101,30 @@ export interface TemporalTariffCandidate {
   isVerified: boolean;
   validFrom: Date | string;
   validTo: Date | string | null;
+}
+
+export function classifyTariffTemporalStatus(
+  tariff: TemporalTariffCandidate,
+  referenceDate: Date = new Date()
+): TariffTemporalStatus {
+  const refMs = referenceDate.getTime();
+  const fromMs = toTimestampMs(tariff.validFrom);
+  if (!Number.isFinite(refMs) || !Number.isFinite(fromMs)) {
+    return 'unverified';
+  }
+  if (fromMs > refMs) {
+    return 'future';
+  }
+  if (tariff.validTo !== null && tariff.validTo !== undefined) {
+    const toMs = toTimestampMs(tariff.validTo);
+    if (!Number.isFinite(toMs) || toMs <= refMs) {
+      return 'expired';
+    }
+  }
+  if (!tariff.isVerified || tariff.simpleBetPriceCents === null) {
+    return 'unverified';
+  }
+  return 'active';
 }
 
 export function selectActiveTariffVersion<T extends TemporalTariffCandidate>(
@@ -133,4 +159,5 @@ export function selectActiveTariffVersion<T extends TemporalTariffCandidate>(
 
   return sorted[0] ?? null;
 }
+
 

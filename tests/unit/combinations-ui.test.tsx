@@ -386,9 +386,6 @@ function installCombinationsFetchMock(options?: {
                     numberUniverseMax: 60,
                     drawnNumbersCount: 6,
                     mathModelType: 'hypergeometric_single_group',
-                    simpleBetPriceCents: 600,
-                    priceUpdatedAt: '2025-07-10T00:00:00.000Z',
-                    priceSource: 'CAIXA',
                     prizeTiersConfig: [
                       { hits: 6, tierName: 'Sena', tierOrder: 1, isMainPrize: true },
                     ],
@@ -397,6 +394,20 @@ function installCombinationsFetchMock(options?: {
                     isLocked: false,
                     validFrom: '2020-01-01T00:00:00.000Z',
                     validTo: null,
+                  },
+                ]
+              : [],
+            tariffVersions: withVerifiedRule
+              ? [
+                  {
+                    id: 100,
+                    versionNumber: 1,
+                    simpleBetPriceCents: 600,
+                    currency: 'BRL',
+                    validFrom: '2025-07-10T00:00:00.000Z',
+                    validTo: null,
+                    officialSource: 'CAIXA',
+                    isVerified: true,
                   },
                 ]
               : [],

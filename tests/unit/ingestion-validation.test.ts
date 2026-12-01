@@ -36,10 +36,6 @@ const MEGA_RULES: Array<typeof lotteryRuleVersions.$inferSelect> = [
     numberUniverseMax: 60,
     drawnNumbersCount: 6,
     mathModelType: 'hypergeometric_single_group',
-    ruleScope: 'structural_and_tariff',
-    simpleBetPriceCents: 500,
-    priceUpdatedAt: new Date('2023-04-30T00:00:00.000Z'),
-    priceSource: 'https://loterias.caixa.gov.br',
     prizeTiersConfig: [],
     officialSource: 'Portaria CAIXA 2023',
     specialRules: null,
@@ -61,10 +57,6 @@ const MEGA_RULES: Array<typeof lotteryRuleVersions.$inferSelect> = [
     numberUniverseMax: 60,
     drawnNumbersCount: 6,
     mathModelType: 'hypergeometric_single_group',
-    ruleScope: 'structural_and_tariff',
-    simpleBetPriceCents: 600,
-    priceUpdatedAt: new Date('2025-07-10T00:00:00.000Z'),
-    priceSource: 'https://loterias.caixa.gov.br',
     prizeTiersConfig: [],
     officialSource: 'Portaria CAIXA 2025',
     specialRules: null,
@@ -252,6 +244,8 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         ),
     });
+    expect(providerOk.info.sourceType).toBe('official_portal_endpoint');
+    expect(new TabularFileLotteryProvider().info.sourceType).toBe('file_import');
 
     const one = await providerOk.fetchContestByNumber('mega-sena', 2670);
     expect(one?.contestNumber).toBe(2670);
@@ -308,10 +302,6 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
         numberUniverseMax: r.numberUniverseMax,
         drawnNumbersCount: r.drawnNumbersCount,
         mathModelType: r.mathModelType,
-        ruleScope: r.ruleScope,
-        simpleBetPriceCents: r.simpleBetPriceCents,
-        priceUpdatedAt: r.priceUpdatedAt,
-        priceSource: r.priceSource,
         prizeTiersConfig: r.prizeTiersConfig,
         officialSource: r.officialSource,
         specialRules: r.specialRules,
@@ -327,7 +317,10 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
     const megaSeedRules = mapSeedRules('mega-sena', 1);
     const lotoSeedRules = mapSeedRules('lotofacil', 2);
 
-    // Mega-Sena Concurso #1 (11/03/1996) aceito com regra estrutural v3 (6..15, sem tarifa inventada)
+    expect(megaSeedRules.length).toBe(2);
+    expect(lotoSeedRules.length).toBe(2);
+
+    // Mega-Sena Concurso #1 (11/03/1996) aceito com regra estrutural v1 (6..15, sem campos tarifários)
     const mega1996 = validateNormalizedContestAgainstRules({
       lotteryCode: 'mega-sena',
       lotteryStatus: 'active',
@@ -344,11 +337,11 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
       },
     });
     expect(mega1996.valid).toBe(true);
-    expect(mega1996.ruleVersion?.versionNumber).toBe(3);
+    expect(mega1996.ruleVersion?.versionNumber).toBe(1);
     expect(mega1996.ruleVersion?.maxNumbersToChoose).toBe(15);
-    expect(mega1996.ruleVersion?.simpleBetPriceCents).toBeNull();
+    expect('simpleBetPriceCents' in (mega1996.ruleVersion ?? {})).toBe(false);
 
-    // Mega-Sena 01/11/2022 -> v4 (6..20, R$4,50)
+    // Mega-Sena 01/11/2022 -> v2 (6..20, sem divisão artificial por tarifa)
     const mega2022 = validateNormalizedContestAgainstRules({
       lotteryCode: 'mega-sena',
       lotteryStatus: 'active',
@@ -365,7 +358,8 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
       },
     });
     expect(mega2022.valid).toBe(true);
-    expect(mega2022.ruleVersion?.versionNumber).toBe(4);
+    expect(mega2022.ruleVersion?.versionNumber).toBe(2);
+    expect(mega2022.ruleVersion?.maxNumbersToChoose).toBe(20);
 
     // Pré-lançamento Mega-Sena (10/03/1996) deve falhar
     const megaPreLaunch = validateNormalizedContestAgainstRules({
@@ -386,7 +380,7 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
     expect(megaPreLaunch.valid).toBe(false);
     expect(megaPreLaunch.errors.some((e) => e.issueType === 'rule_mismatch')).toBe(true);
 
-    // Lotofácil Concurso #1 (29/09/2003) aceito (v3: 15..18) e pré-lançamento (28/09/2003) rejeitado
+    // Lotofácil Concurso #1 (29/09/2003) aceito (v1: 15..18) e pré-lançamento (28/09/2003) rejeitado
     const loto2003 = validateNormalizedContestAgainstRules({
       lotteryCode: 'lotofacil',
       lotteryStatus: 'active',
@@ -403,7 +397,8 @@ describe('Unitários — Ingestão Tabular (CSV/XLSX), Adaptador CAIXA e Valida�
       },
     });
     expect(loto2003.valid).toBe(true);
-    expect(loto2003.ruleVersion?.versionNumber).toBe(3);
+    expect(loto2003.ruleVersion?.versionNumber).toBe(1);
+    expect(loto2003.ruleVersion?.maxNumbersToChoose).toBe(18);
 
     const lotoPreLaunch = validateNormalizedContestAgainstRules({
       lotteryCode: 'lotofacil',

@@ -11,6 +11,7 @@ import {
 import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
 import {
   classifyRuleTemporalStatus,
+  classifyTariffTemporalStatus,
   selectActiveTariffVersion,
   selectActiveVerifiedRuleVersion,
 } from '../../../src/modules/probabilities/rule-validity.ts';
@@ -88,20 +89,11 @@ lotteriesRouter.get('/', validateQuery(listQuerySchema), async (req, res) => {
               id: activeRule.id,
               versionNumber: activeRule.versionNumber,
               mathModelType: activeRule.mathModelType,
-              ruleScope: activeRule.ruleScope,
               numberUniverseMin: activeRule.numberUniverseMin,
               numberUniverseMax: activeRule.numberUniverseMax,
               drawnNumbersCount: activeRule.drawnNumbersCount,
               minNumbersToChoose: activeRule.minNumbersToChoose,
               maxNumbersToChoose: activeRule.maxNumbersToChoose,
-              simpleBetPriceCents:
-                activeTariff?.isVerified
-                  ? activeTariff.simpleBetPriceCents
-                  : activeRule.simpleBetPriceCents,
-              priceUpdatedAt: activeTariff?.isVerified
-                ? activeTariff.validFrom
-                : activeRule.priceUpdatedAt,
-              priceSource: activeTariff?.officialSource ?? activeRule.priceSource,
               prizeTiersConfig: activeRule.prizeTiersConfig,
               officialSource: activeRule.officialSource,
               validFrom: activeRule.validFrom,
@@ -192,6 +184,10 @@ lotteriesRouter.get('/:id', async (req, res) => {
       ...rule,
       temporalStatus: classifyRuleTemporalStatus(rule, referenceDate),
     }));
+    const tariffVersions = tariffVersionsRaw.map((tariff) => ({
+      ...tariff,
+      temporalStatus: classifyTariffTemporalStatus(tariff, referenceDate),
+    }));
 
     return res.json({
       ...lottery,
@@ -201,7 +197,7 @@ lotteriesRouter.get('/:id', async (req, res) => {
       activeTariffVersion: activeTariff ?? null,
       specialEvents: events,
       ruleVersions,
-      tariffVersions: tariffVersionsRaw,
+      tariffVersions,
     });
   } catch (error) {
     console.error('Failed to get lottery details:', error);

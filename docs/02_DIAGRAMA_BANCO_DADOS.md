@@ -49,8 +49,8 @@ erDiagram
 | :--- | :--- | :--- | :--- | :--- |
 | `users` | `id` (serial) | — | `uid` (unique), `email` (unique), `role`, `status` | Usuários autenticados, hash scrypt opcional e RBAC |
 | `lottery_types` | `id` (serial) | — | `code` (unique), `status` | Modalidades configuráveis (incl. `+Milionária` `awaiting_rules`) |
-| `lottery_rule_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Histórico imutável de regras estruturais (`rule_scope`: `structural` \| `structural_and_tariff`), desde 1996/2003 |
-| `lottery_tariff_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Histórico separado de tarifas comerciais (`simple_bet_price_cents`, `is_verified`), sem inventar preços pré-nov/2019 |
+| `lottery_rule_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Histórico imutável exclusivamente de regras matemáticas e estruturais de sorteio (universo, dezenas, faixas), desde 1996/2003 (sem colunas tarifárias) |
+| `lottery_tariff_versions` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, version_number)` unique, `(lottery_type_id, valid_from, valid_to)` | Fonte exclusiva de tarifas comerciais (`simple_bet_price_cents`, `is_verified`), sem inventar preços pré-nov/2019 |
 | `special_events` | `id` (serial) | `lottery_type_id` | `(lottery_type_id, event_type, year)` unique | Concursos especiais vinculados |
 | `data_sources` | `id` (serial) | — | `name` (unique) | Fontes cadastradas, `adapter_key`, `adapter_version` e status |
 | `dataset_versions` | `id` (serial) | `lottery_type_id`, `created_by_user_id` | `(lottery_type_id, version_number)` unique, `version_tag` unique | Versões, checksums SHA-256 e contagens por estado (`total_stored_count`, `valid_count`, `warning_count`, `rectified_count`, `divergent_count`, `pending_validation_count`, `rejected_count`, `gaps_count`, `missing_contests_count`) |

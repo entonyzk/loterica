@@ -11,12 +11,12 @@ import type {
 } from './types.ts';
 
 /**
- * Adaptador isolado para a API pública utilizada pelo portal oficial das Loterias CAIXA.
+ * Adaptador isolado para o endpoint JSON utilizado pelo portal oficial das Loterias CAIXA.
  *
  * IMPORTANTE (transparência documental):
- * - A CAIXA não publica contrato REST oficial com SLA garantido; portanto, este adaptador
- *   é tratado como fonte oficial sujeita a instabilidade, bloqueios temporários de WAF/CDN
- *   ou alteração de formato.
+ * - A CAIXA não publica contrato REST público com SLA oficial documentado; portanto, este adaptador
+ *   é classificado internamente como `official_portal_endpoint` e tratado como fonte sujeita a
+ *   instabilidade, bloqueios temporários de WAF/CDN ou alteração de formato.
  * - Domínios estritamente permitidos (prevenção SSRF): `servicebus2.caixa.gov.br` e `loterias.caixa.gov.br`.
  */
 const ALLOWED_CAIXA_HOSTS = new Set([
@@ -65,11 +65,11 @@ export class CaixaPortalLotteryProvider implements LotteryDataProvider {
   public readonly info: ProviderSourceInfo = {
     adapterKey: 'caixa_portal_api',
     adapterVersion: '1.0.0',
-    sourceName: 'CAIXA Loterias — API Portal (Adaptador Isolado)',
-    sourceType: 'official_api',
+    sourceName: 'CAIXA Loterias — Endpoint JSON do Portal (Adaptador Isolado)',
+    sourceType: 'official_portal_endpoint',
     baseUrl: 'https://servicebus2.caixa.gov.br/portaldeloterias/api',
     stabilityNote:
-      'Endpoint JSON utilizado pelo portal web da CAIXA (sem contrato REST público ou SLA oficial garantido). Isolado neste adaptador com retries, backoff, controle de taxa e alternativa administrativa via CSV/XLSX.',
+      'Endpoint JSON utilizado pelo portal web da CAIXA (sem contrato REST público ou SLA oficial documentado). Isolado neste adaptador com retries, backoff, controle de taxa e alternativa administrativa via CSV/XLSX.',
   };
 
   private readonly baseUrl: string;

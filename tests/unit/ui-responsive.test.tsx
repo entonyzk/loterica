@@ -293,7 +293,6 @@ function installFetchMock(options?: {
                     numberUniverseMax: 50,
                     drawnNumbersCount: 5,
                     mathModelType: 'hypergeometric_single_group',
-                    simpleBetPriceCents: 600,
                     officialSource: 'Regra Histórica Teste',
                     isVerified: true,
                     isLocked: true,
@@ -309,9 +308,6 @@ function installFetchMock(options?: {
                     numberUniverseMax: 60,
                     drawnNumbersCount: 6,
                     mathModelType: 'hypergeometric_single_group',
-                    simpleBetPriceCents: 600,
-                    priceUpdatedAt: '2025-07-10T00:00:00.000Z',
-                    priceSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
                     prizeTiersConfig: [
                       { hits: 6, tierName: 'Sena', tierOrder: 1, isMainPrize: true },
                       { hits: 5, tierName: 'Quina', tierOrder: 2, isMainPrize: false },
@@ -336,6 +332,20 @@ function installFetchMock(options?: {
                     isLocked: false,
                     validFrom: '2099-01-01T00:00:00.000Z',
                     validTo: null,
+                  },
+                ]
+              : [],
+            tariffVersions: withVerifiedRule
+              ? [
+                  {
+                    id: 100,
+                    versionNumber: 1,
+                    simpleBetPriceCents: 600,
+                    currency: 'BRL',
+                    validFrom: '2025-07-10T00:00:00.000Z',
+                    validTo: null,
+                    officialSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
+                    isVerified: true,
                   },
                 ]
               : [],

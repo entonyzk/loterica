@@ -190,9 +190,6 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
               numberUniverseMax: 60,
               drawnNumbersCount: 6,
               officialSource: 'Regra de Referência Unitária',
-              simpleBetPriceCents: 600,
-              priceUpdatedAt: new Date('2025-07-10T00:00:00Z'),
-              priceSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
               prizeTiersConfig: [
                 { hits: 6, tierName: 'Sena', tierOrder: 1, isMainPrize: true },
                 { hits: 5, tierName: 'Quina', tierOrder: 2, isMainPrize: false },
@@ -256,6 +253,22 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
           ];
         }
         return [];
+      },
+      async findTariffVersionsByLotteryId(lotteryTypeId) {
+        if (lotteryTypeId !== 1) return [];
+        return [
+          {
+            id: 100,
+            lotteryTypeId: 1,
+            versionNumber: 1,
+            simpleBetPriceCents: 600,
+            currency: 'BRL',
+            validFrom: new Date('2025-07-10T00:00:00Z'),
+            validTo: null,
+            officialSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
+            isVerified: true,
+          },
+        ];
       },
       async findContestById(id) {
         if (id === 501) {
@@ -708,6 +721,8 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
       contestNumber: 1200,
       referenceSource: 'historical_contest',
       referenceDate: '2021-07-15T20:00:00.000Z',
+      simpleBetPriceCents: null,
+      tariffIsVerified: false,
     });
   });
 });
@@ -948,15 +963,28 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
             numberUniverseMax: 60,
             drawnNumbersCount: 6,
             mathModelType: 'hypergeometric_single_group',
-            simpleBetPriceCents: 600,
-            priceUpdatedAt: new Date('2025-07-10T00:00:00Z'),
-            priceSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
             prizeTiersConfig: [...MEGA_SENA_TIERS],
             officialSource: 'Caixa Econômica Federal — Mega-Sena',
             isVerified: true,
             isLocked: false,
             validFrom: new Date('2025-07-10T00:00:00Z'),
             validTo: null,
+          },
+        ];
+      },
+      async findTariffVersionsByLotteryId(lotteryTypeId) {
+        if (lotteryTypeId !== 1) return [];
+        return [
+          {
+            id: 100,
+            lotteryTypeId: 1,
+            versionNumber: 1,
+            simpleBetPriceCents: 600,
+            currency: 'BRL',
+            validFrom: new Date('2025-07-10T00:00:00Z'),
+            validTo: null,
+            officialSource: 'https://loterias.caixa.gov.br/Paginas/Mega-Sena.aspx',
+            isVerified: true,
           },
         ];
       },

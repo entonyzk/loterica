@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   classifyRuleTemporalStatus,
+  selectActiveTariffVersion,
   selectActiveVerifiedRuleVersion,
 } from '../probabilities/rule-validity';
 import {
@@ -35,6 +36,7 @@ import {
   type ModalityDetailResponse,
   type ModalityRuleVersionItem,
   type ModalitySummaryItem,
+  type ModalityTariffVersionItem,
 } from './types';
 
 type LabSubTab = 'universe' | 'generator' | 'coverage' | 'comparator';
@@ -291,6 +293,11 @@ export const CombinationsLabView: React.FC = () => {
     return selectActiveVerifiedRuleVersion(lotteryDetail.ruleVersions, effectiveRefDate);
   }, [lotteryDetail, referenceMode, selectedContestId, contests, effectiveRefDate]);
 
+  const activeTariff: ModalityTariffVersionItem | null = useMemo(() => {
+    if (!lotteryDetail?.tariffVersions?.length) return null;
+    return selectActiveTariffVersion(lotteryDetail.tariffVersions, effectiveRefDate);
+  }, [lotteryDetail, effectiveRefDate]);
+
   // Ajusta chosenCount e targetT quando a regra verificada muda
   useEffect(() => {
     if (!activeRule) return;
@@ -398,7 +405,10 @@ export const CombinationsLabView: React.FC = () => {
         errors.push('Orçamento máximo inválido.');
       }
 
-      const simplePrice = activeRule?.simpleBetPriceCents ?? null;
+      const simplePrice =
+        activeTariff?.isVerified && activeTariff.simpleBetPriceCents !== null
+          ? activeTariff.simpleBetPriceCents
+          : null;
       const eqSimple =
         drawnCount > 0 && strat.chosenCount >= drawnCount
           ? combBigIntClient(strat.chosenCount, drawnCount)
@@ -455,7 +465,7 @@ export const CombinationsLabView: React.FC = () => {
         errors,
       };
     });
-  }, [strategies, fixedNumbers, excludedNumbers, universeSize, drawnCount, activeRule]);
+  }, [strategies, fixedNumbers, excludedNumbers, universeSize, drawnCount, activeTariff]);
 
   const hasStrategyValidationErrors = strategyValidations.some((v) => v.errors.length > 0);
 
@@ -1111,18 +1121,31 @@ export const CombinationsLabView: React.FC = () => {
                   <div>
                     <span className="text-neutral-400">Aposta Simples</span>
                     <p className="mt-0.5 font-mono-tabular text-base font-semibold text-neutral-200">
-                      {formatBrlFromCents(activeRule.simpleBetPriceCents)}
+                      {activeTariff
+                        ? activeTariff.isVerified && activeTariff.simpleBetPriceCents !== null
+                          ? formatBrlFromCents(activeTariff.simpleBetPriceCents)
+                          : 'Aguardando comprovação'
+                        : 'Não cadastrada'}
                     </p>
                   </div>
                 </div>
 
-                {activeRule.priceUpdatedAt && (
+                {activeTariff && (
                   <p className="text-[11px] text-neutral-500">
-                    Tarifa oficial de referência atualizada em{' '}
-                    <span className="font-mono-tabular text-neutral-300">
-                      {activeRule.priceUpdatedAt.slice(0, 10)}
-                    </span>{' '}
-                    · Fonte: {activeRule.priceSource ?? activeRule.officialSource}
+                    {activeTariff.isVerified && activeTariff.simpleBetPriceCents !== null ? (
+                      <>
+                        Tarifa oficial v{activeTariff.versionNumber} vigente desde{' '}
+                        <span className="font-mono-tabular text-neutral-300">
+                          {activeTariff.validFrom.slice(0, 10)}
+                        </span>{' '}
+                        · Fonte: {activeTariff.officialSource}
+                      </>
+                    ) : (
+                      <>
+                        Tarifa histórica v{activeTariff.versionNumber} sem comprovação documental (
+                        {activeTariff.officialSource})
+                      </>
+                    )}
                   </p>
                 )}
 

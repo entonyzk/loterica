@@ -13,9 +13,6 @@ export interface ModalityRuleVersionItem {
   numberUniverseMax: number | null;
   drawnNumbersCount: number | null;
   mathModelType?: string | null;
-  simpleBetPriceCents?: number | null;
-  priceUpdatedAt?: string | null;
-  priceSource?: string | null;
   prizeTiersConfig?: Array<{
     hits: number;
     tierName: string;
@@ -29,6 +26,19 @@ export interface ModalityRuleVersionItem {
   validTo: string | null;
 }
 
+export interface ModalityTariffVersionItem {
+  id: number;
+  versionNumber: number;
+  simpleBetPriceCents: number | null;
+  currency: string;
+  validFrom: string;
+  validTo: string | null;
+  officialSource: string;
+  sourceUrl?: string | null;
+  isVerified: boolean;
+  notes?: string | null;
+}
+
 export interface ModalitySummaryItem {
   id: number;
   name: string;
@@ -40,6 +50,7 @@ export interface ModalitySummaryItem {
 
 export interface ModalityDetailResponse extends ModalitySummaryItem {
   ruleVersions: ModalityRuleVersionItem[];
+  tariffVersions?: ModalityTariffVersionItem[];
 }
 
 export interface ContestRefItem {

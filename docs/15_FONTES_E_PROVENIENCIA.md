@@ -1,10 +1,12 @@
 # 15. Fontes Oficiais, Proveniência e Auditoria — LOTUS AI (Etapa 4)
 
 ## 1. Catálogo de Fontes (`data_sources`)
-Cada fonte registrada no PostgreSQL identifica explicitamente sua natureza e versão de adaptador:
-- `CAIXA Loterias — Portal Oficial` (`caixa_portal`, `official_website`): referência documental do portal oficial.
-- `CAIXA Loterias — Portal Público (Endpoint JSON sem SLA Oficial)` (`caixa_portal_api`, `official_api`, `v1.0.0`): adaptador HTTP isolado que consulta o endpoint JSON público do portal CAIXA em lotes, sujeito a instabilidades/rate limits externos, com fallback oficial via importação CSV/XLSX.
-- `Importação Administrativa CSV/XLSX` (`tabular_file_import`, `file_import`, `v1.0.0`): adaptador determinístico local para importação oficial controlada pelo administrador.
+Cada fonte registrada no PostgreSQL identifica explicitamente sua natureza, `source_type` e versão de adaptador:
+- **Portal oficial da CAIXA**: `Loterias Caixa — Portal Oficial` (`adapter_key: caixa_portal`, `source_type: official_portal`) — referência documental oficial do portal institucional da Caixa Econômica Federal.
+- **Adaptador do endpoint JSON do portal**: `CAIXA Loterias — Endpoint JSON do Portal (Adaptador Isolado)` (`adapter_key: caixa_portal_api`, `source_type: official_portal_endpoint`, `v1.0.0`) — adaptador HTTP isolado que consulta o endpoint JSON utilizado pelo portal oficial da CAIXA em lotes. **Não** possui contrato REST público formal nem SLA oficial documentado (não é classificado como `official_api`), estando sujeito a rate limits/WAF externos e complementado pela importação tabular oficial.
+- **Importação administrativa CSV/XLSX**: `Importação Administrativa CSV/XLSX` (`adapter_key: tabular_file_import`, `source_type: file_import`, `v1.0.0`) — adaptador determinístico local para importação oficial controlada pelo administrador.
+
+> Compatibilidade de histórico: registros legados previamente gravados como `official_api` em `data_sources` são reclassificados in-place para `official_portal_endpoint` preservando IDs e toda a trilha de proveniência (`result_source_id`, `ingestion_jobs.data_source_id`).
 
 ## 2. Rastreabilidade por Concurso (`contests`)
 Todo concurso persistido contém:

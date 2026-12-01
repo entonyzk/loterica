@@ -25,7 +25,7 @@ export interface ProviderSourceInfo {
   adapterKey: string;
   adapterVersion: string;
   sourceName: string;
-  sourceType: 'official_api' | 'official_portal' | 'file_import';
+  sourceType: 'official_portal_endpoint' | 'official_portal' | 'file_import';
   baseUrl: string;
   stabilityNote: string;
 }

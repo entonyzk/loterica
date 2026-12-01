@@ -58,9 +58,13 @@ describe('Integração — PostgreSQL (Cloud SQL / TEST_SQL_*) e Autenticação 
     const lotofacilItem = lotData.items.find((i: { code: string }) => i.code === 'lotofacil');
     const quinaItem = lotData.items.find((i: { code: string }) => i.code === 'quina');
     expect(megaItem.status).toBe('active');
-    expect(megaItem.activeRuleSummary.simpleBetPriceCents).toBe(600);
+    expect(megaItem.activeRuleSummary.simpleBetPriceCents).toBeUndefined();
+    expect(megaItem.activeTariffSummary.simpleBetPriceCents).toBe(600);
+    expect(megaItem.activeTariffSummary.isVerified).toBe(true);
     expect(lotofacilItem.status).toBe('active');
-    expect(lotofacilItem.activeRuleSummary.simpleBetPriceCents).toBe(350);
+    expect(lotofacilItem.activeRuleSummary.simpleBetPriceCents).toBeUndefined();
+    expect(lotofacilItem.activeTariffSummary.simpleBetPriceCents).toBe(350);
+    expect(lotofacilItem.activeTariffSummary.isVerified).toBe(true);
     expect(quinaItem.status).toBe('awaiting_rules');
     expect(quinaItem.activeRuleSummary).toBeNull();
 
@@ -70,18 +74,27 @@ describe('Integração — PostgreSQL (Cloud SQL / TEST_SQL_*) e Autenticação 
     expect(detailJson.code).toBe('mega-sena');
     expect(detailJson.activeRuleVersionId).not.toBeNull();
     expect(Array.isArray(detailJson.ruleVersions)).toBe(true);
-    expect(detailJson.ruleVersions.length).toBeGreaterThanOrEqual(2);
+    expect(detailJson.ruleVersions.length).toBe(2);
+    expect(Array.isArray(detailJson.tariffVersions)).toBe(true);
 
-    // Data histórica em 2024 deve selecionar tarifa anterior (R$ 5,00 / R$ 3,00)
+    // Data histórica em 2024 deve selecionar tarifa anterior (R$ 5,00) exclusivamente de lottery_tariff_versions
     const megaHistRes = await fetch(
       `${baseUrl}/api/lotteries/mega-sena?referenceDate=2024-06-01T12:00:00.000Z`
     );
     expect(megaHistRes.status).toBe(200);
     const megaHistJson = await megaHistRes.json();
-    const megaActiveHist = megaHistJson.ruleVersions.find(
-      (r: { id: number }) => r.id === megaHistJson.activeRuleVersionId
+    expect(megaHistJson.activeTariffVersion.simpleBetPriceCents).toBe(500);
+    expect(megaHistJson.activeTariffVersion.isVerified).toBe(true);
+
+    // Data histórica em 2000 possui regra estrutural v1 (1996..2022), mas tarifa não verificada (null, sem invenção de preço)
+    const mega2000Res = await fetch(
+      `${baseUrl}/api/lotteries/mega-sena?referenceDate=2000-06-01T12:00:00.000Z`
     );
-    expect(megaActiveHist.simpleBetPriceCents).toBe(500);
+    expect(mega2000Res.status).toBe(200);
+    const mega2000Json = await mega2000Res.json();
+    expect(mega2000Json.activeRuleVersionId).not.toBeNull();
+    expect(mega2000Json.activeTariffVersion.isVerified).toBe(false);
+    expect(mega2000Json.activeTariffVersion.simpleBetPriceCents).toBeNull();
 
     const notFound = await fetch(`${baseUrl}/api/lotteries/999999`);
     expect(notFound.status).toBe(404);
@@ -416,6 +429,11 @@ describe('Integração — PostgreSQL (Cloud SQL / TEST_SQL_*) e Autenticação 
     });
     expect(adminOk.status).toBe(200);
     const adminData = await adminOk.json();
-    expect(adminData.total).toBeGreaterThanOrEqual(2);
+    expect(adminData.total).toBeGreaterThanOrEqual(3);
+    const sourceTypes = (adminData.items as Array<{ sourceType: string }>).map((s) => s.sourceType);
+    expect(sourceTypes).not.toContain('official_api');
+    expect(sourceTypes).toContain('official_portal');
+    expect(sourceTypes).toContain('official_portal_endpoint');
+    expect(sourceTypes).toContain('file_import');
   });
 });

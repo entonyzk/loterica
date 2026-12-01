@@ -17,8 +17,8 @@
 - **Microsserviço Python FastAPI (`MATH_ENGINE_URL`)**:
   - Os cálculos por modalidade, combinações e estatística descritiva (`/api/statistics/*`) dependem do microsserviço `/math_engine` ativo na URL configurada em `MATH_ENGINE_URL` (executando com `fastapi`, `pydantic`, `uvicorn`, `numpy`, `scipy`, `pandas`).
   - Na ausência de `MATH_ENGINE_URL`, o backend retorna `503 MATH_ENGINE_UNAVAILABLE` (ou `504 MATH_ENGINE_TIMEOUT`) e a interface exibe o aviso explícito sem improvisar cálculos locais.
-- **Endpoint JSON Público do Portal CAIXA (Sem SLA Oficial)**:
-  - O endpoint JSON público do portal CAIXA não possui SLA oficial documentado; falhas de rede, bloqueio de CDN/WAF, `429` ou timeouts podem ocorrer em determinados ambientes. O adaptador pausa no concurso exato interrompido para retomada incremental, tendo como fluxo oficial garantido o download das planilhas e importação auditada via **CSV/XLSX** na Central de Dados.
+- **Endpoint JSON do Portal CAIXA (`source_type = 'official_portal_endpoint'`, sem SLA Oficial)**:
+  - O endpoint JSON utilizado pelo portal da CAIXA não possui contrato REST público formal nem SLA oficial documentado; falhas de rede, bloqueio de CDN/WAF, `429` ou timeouts podem ocorrer em determinados ambientes. O adaptador pausa no concurso exato interrompido para retomada incremental, tendo como fluxo oficial garantido o download das planilhas e importação auditada via **CSV/XLSX** (`file_import`) na Central de Dados.
 
 ## 3. Limitações do Container de Desenvolvimento Local
 - O container atual do workspace possui `/usr/bin/python3` (Python 3.11.2) apenas com a biblioteca padrão Python (sem `pip`, `pytest`, `fastapi`, `pydantic`, `numpy`, `scipy` ou `pandas` instalados globalmente).

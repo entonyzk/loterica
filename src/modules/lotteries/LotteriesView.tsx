@@ -19,15 +19,23 @@ interface ActiveRuleSummary {
   drawnNumbersCount: number | null;
   minNumbersToChoose: number | null;
   maxNumbersToChoose: number | null;
-  simpleBetPriceCents: number | null;
-  priceUpdatedAt: string | null;
-  priceSource: string | null;
   prizeTiersConfig?: Array<{
     hits: number;
     tierName: string;
     tierOrder: number;
     isMainPrize: boolean;
   }> | null;
+  officialSource: string;
+  validFrom: string;
+  validTo: string | null;
+}
+
+interface ActiveTariffSummary {
+  id: number;
+  versionNumber: number;
+  simpleBetPriceCents: number | null;
+  currency: string;
+  isVerified: boolean;
   officialSource: string;
   validFrom: string;
   validTo: string | null;
@@ -41,8 +49,11 @@ interface LotteryItem {
   status: string;
   specialEvents: SpecialEventItem[];
   ruleVersionsCount: number;
+  tariffVersionsCount?: number;
   activeRuleVersionId?: number | null;
   activeRuleSummary?: ActiveRuleSummary | null;
+  activeTariffVersionId?: number | null;
+  activeTariffSummary?: ActiveTariffSummary | null;
   currentRulesSummary?: { preparedModelType?: string } | null;
   updatedAt: string;
 }
@@ -103,6 +114,7 @@ export const LotteriesView: React.FC = () => {
   }, [lotteries, filter, search]);
 
   const activeRule = selected?.activeRuleSummary ?? null;
+  const activeTariff = selected?.activeTariffSummary ?? null;
 
   return (
     <div className="space-y-6">
@@ -227,7 +239,11 @@ export const LotteriesView: React.FC = () => {
                       </div>
                       <p className="mt-1 truncate text-xs text-neutral-400">
                         {hasVerified
-                          ? `Regra v${item.activeRuleSummary?.versionNumber} verificada · Aposta simples ${formatBrlFromCents(item.activeRuleSummary?.simpleBetPriceCents)}`
+                          ? `Regra v${item.activeRuleSummary?.versionNumber} verificada · Aposta simples ${
+                              item.activeTariffSummary?.isVerified
+                                ? formatBrlFromCents(item.activeTariffSummary.simpleBetPriceCents)
+                                : 'Aguardando verificação'
+                            }`
                           : 'Aguardando regras oficiais verificadas'}
                         {item.specialEvents.length > 0
                           ? ` · ${item.specialEvents.map((e) => e.name).join(', ')}`
@@ -306,17 +322,17 @@ export const LotteriesView: React.FC = () => {
                     <div className="flex justify-between border-b border-white/6 pb-2">
                       <dt className="text-neutral-400">Aposta simples oficial</dt>
                       <dd className="font-mono-tabular text-[#E5C158]">
-                        {activeRule
-                          ? formatBrlFromCents(activeRule.simpleBetPriceCents)
+                        {activeTariff
+                          ? activeTariff.isVerified && activeTariff.simpleBetPriceCents != null
+                            ? formatBrlFromCents(activeTariff.simpleBetPriceCents)
+                            : 'Aguardando comprovação documental'
                           : 'Não cadastrada'}
                       </dd>
                     </div>
                     <div className="flex justify-between border-b border-white/6 pb-2">
-                      <dt className="text-neutral-400">Atualização do preço</dt>
+                      <dt className="text-neutral-400">Vigência da tarifa</dt>
                       <dd className="font-mono-tabular text-neutral-300">
-                        {activeRule?.priceUpdatedAt
-                          ? activeRule.priceUpdatedAt.slice(0, 10)
-                          : '—'}
+                        {activeTariff?.validFrom ? activeTariff.validFrom.slice(0, 10) : '—'}
                       </dd>
                     </div>
                   </dl>
@@ -333,13 +349,16 @@ export const LotteriesView: React.FC = () => {
                           </p>
                         )}
                       <p className="break-words">
-                        <span className="text-neutral-300 font-medium">Fonte oficial:</span>{' '}
+                        <span className="text-neutral-300 font-medium">Fonte oficial (estrutura):</span>{' '}
                         {activeRule.officialSource}
                       </p>
-                      {activeRule.priceSource && (
+                      {activeTariff && (
                         <p className="break-words">
-                          <span className="text-neutral-300 font-medium">Fonte da tabela de preços:</span>{' '}
-                          {activeRule.priceSource}
+                          <span className="text-neutral-300 font-medium">
+                            Fonte oficial (tarifas v{activeTariff.versionNumber}):
+                          </span>{' '}
+                          {activeTariff.officialSource}{' '}
+                          {!activeTariff.isVerified ? '(não verificada)' : ''}
                         </p>
                       )}
                     </div>

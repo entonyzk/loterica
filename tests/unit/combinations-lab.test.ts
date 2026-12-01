@@ -39,9 +39,6 @@ function buildMockRepo(): ModalityRuleRepository {
           numberUniverseMax: 60,
           drawnNumbersCount: 6,
           mathModelType: 'hypergeometric_single_group',
-          simpleBetPriceCents: 600,
-          priceUpdatedAt: new Date('2025-07-10T00:00:00.000Z'),
-          priceSource: 'https://loterias.caixa.gov.br',
           prizeTiersConfig: [
             { hits: 6, tierName: 'Sena', tierOrder: 1, isMainPrize: true },
             { hits: 5, tierName: 'Quina', tierOrder: 2, isMainPrize: false },
@@ -52,6 +49,22 @@ function buildMockRepo(): ModalityRuleRepository {
           isLocked: false,
           validFrom: new Date('2020-01-01T00:00:00.000Z'),
           validTo: null,
+        },
+      ];
+    },
+    async findTariffVersionsByLotteryId(lotteryTypeId: number) {
+      if (lotteryTypeId !== 1) return [];
+      return [
+        {
+          id: 100,
+          lotteryTypeId: 1,
+          versionNumber: 1,
+          simpleBetPriceCents: 600,
+          currency: 'BRL',
+          validFrom: new Date('2025-07-10T00:00:00.000Z'),
+          validTo: null,
+          officialSource: 'https://loterias.caixa.gov.br',
+          isVerified: true,
         },
       ];
     },

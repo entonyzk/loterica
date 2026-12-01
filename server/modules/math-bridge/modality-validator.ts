@@ -35,10 +35,6 @@ export interface ModalityRuleVersionRecord {
   numberUniverseMax: number | null;
   drawnNumbersCount: number | null;
   mathModelType?: string | null;
-  ruleScope?: string | null;
-  simpleBetPriceCents?: number | null;
-  priceUpdatedAt?: Date | null;
-  priceSource?: string | null;
   prizeTiersConfig?: unknown;
   contestStructure?: unknown;
   specialRules?: unknown;
@@ -125,10 +121,6 @@ export const postgresModalityRuleRepository: ModalityRuleRepository = {
         numberUniverseMax: lotteryRuleVersions.numberUniverseMax,
         drawnNumbersCount: lotteryRuleVersions.drawnNumbersCount,
         mathModelType: lotteryRuleVersions.mathModelType,
-        ruleScope: lotteryRuleVersions.ruleScope,
-        simpleBetPriceCents: lotteryRuleVersions.simpleBetPriceCents,
-        priceUpdatedAt: lotteryRuleVersions.priceUpdatedAt,
-        priceSource: lotteryRuleVersions.priceSource,
         prizeTiersConfig: lotteryRuleVersions.prizeTiersConfig,
         contestStructure: lotteryRuleVersions.contestStructure,
         specialRules: lotteryRuleVersions.specialRules,
@@ -264,12 +256,11 @@ export interface ValidatedTheoreticalExecution {
         maxNumbersToChoose: number;
         chosenCount: number;
         mathModelType: LotteryMathModelType;
-        ruleScope?: string;
         simpleBetPriceCents: number | null;
         priceUpdatedAt: string | null;
         priceSource: string | null;
-        tariffVersionId?: number | null;
-        tariffIsVerified?: boolean;
+        tariffVersionId: number | null;
+        tariffIsVerified: boolean;
         prizeTiers: PrizeTierConfigItem[];
         officialSource: string;
         isVerified: true;
@@ -614,6 +605,7 @@ export async function resolveAndValidateTheoreticalInput(
     );
   }
 
+  // Tarifa oficial resolvida exclusivamente via lottery_tariff_versions (sem fallback em regras estruturais)
   const tariffVersions = repository.findTariffVersionsByLotteryId
     ? await repository.findTariffVersionsByLotteryId(lottery.id)
     : [];
@@ -622,21 +614,12 @@ export async function resolveAndValidateTheoreticalInput(
       ? selectActiveTariffVersion(tariffVersions, effectiveReferenceDate)
       : null;
 
-  const resolvedPriceCents = activeTariff
-    ? activeTariff.isVerified
-      ? activeTariff.simpleBetPriceCents
-      : null
-    : selectedRule.simpleBetPriceCents ?? null;
-  const resolvedPriceUpdatedAt = activeTariff
-    ? activeTariff.isVerified
-      ? activeTariff.validFrom.toISOString()
-      : null
-    : selectedRule.priceUpdatedAt
-      ? selectedRule.priceUpdatedAt.toISOString()
-      : null;
-  const resolvedPriceSource = activeTariff
-    ? activeTariff.officialSource
-    : selectedRule.priceSource ?? null;
+  const tariffIsVerified = Boolean(
+    activeTariff && activeTariff.isVerified && activeTariff.simpleBetPriceCents !== null
+  );
+  const resolvedPriceCents = tariffIsVerified ? activeTariff!.simpleBetPriceCents : null;
+  const resolvedPriceUpdatedAt = tariffIsVerified ? activeTariff!.validFrom.toISOString() : null;
+  const resolvedPriceSource = activeTariff ? activeTariff.officialSource : null;
 
   return {
     mode: 'modality',
@@ -665,14 +648,11 @@ export async function resolveAndValidateTheoreticalInput(
       maxNumbersToChoose: maxChoose,
       chosenCount: input.chosenCount,
       mathModelType: normalizeMathModelType(selectedRule.mathModelType),
-      ruleScope: selectedRule.ruleScope ?? 'structural_and_tariff',
       simpleBetPriceCents: resolvedPriceCents,
       priceUpdatedAt: resolvedPriceUpdatedAt,
       priceSource: resolvedPriceSource,
       tariffVersionId: activeTariff ? activeTariff.id : null,
-      tariffIsVerified: activeTariff
-        ? activeTariff.isVerified && activeTariff.simpleBetPriceCents !== null
-        : resolvedPriceCents !== null,
+      tariffIsVerified,
       prizeTiers: normalizePrizeTiers(selectedRule.prizeTiersConfig),
       officialSource: selectedRule.officialSource,
       isVerified: true,

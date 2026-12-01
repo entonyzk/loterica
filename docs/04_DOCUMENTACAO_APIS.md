@@ -26,8 +26,8 @@ Códigos padronizados: `400 VALIDATION_ERROR`, `401 UNAUTHORIZED / INVALID_TOKEN
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | Pública | Status da API, etapa atual, axioma e saúde do motor Python/Gemini |
 | `GET` | `/api/docs/openapi.json` | Pública | Documento OpenAPI 3.1 completo |
-| `GET` | `/api/lotteries` | Pública | Lista modalidades, `tariffVersions` separadas e eventos especiais vinculados (filtro `?status=`) |
-| `GET` | `/api/lotteries/:id` | Pública | Detalhes de modalidade, versões estruturais e tarifárias vigentes (`?referenceDate=`) |
+| `GET` | `/api/lotteries` | Pública | Lista modalidades, `activeRuleSummary` (estrutural), `activeTariffSummary` (exclusivo de `lottery_tariff_versions`) e eventos especiais (filtro `?status=`) |
+| `GET` | `/api/lotteries/:id` | Pública | Detalhes de modalidade, versões estruturais (`ruleVersions`) e tarifárias (`tariffVersions`) vigentes (`?referenceDate=`) |
 | `GET` | `/api/contests` | Pública | Lista paginada (`page`, `limit`, `lotteryId`, `contestNumber`) com `statusBreakdown` (elegíveis vs excluídos) |
 | `GET` | `/api/contests/:id` | Pública | Detalhes completos do concurso, `drawnNumbers`, `prizeTiers`, hash bruto e origem |
 

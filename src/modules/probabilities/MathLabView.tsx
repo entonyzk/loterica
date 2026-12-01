@@ -7,6 +7,7 @@ import {
 } from './combinatorics';
 import {
   classifyRuleTemporalStatus,
+  selectActiveTariffVersion,
   selectActiveVerifiedRuleVersion,
 } from './rule-validity';
 import type {
@@ -55,9 +56,6 @@ interface RuleVersionItem {
   numberUniverseMax: number | null;
   drawnNumbersCount: number | null;
   mathModelType?: string | null;
-  simpleBetPriceCents?: number | null;
-  priceUpdatedAt?: string | null;
-  priceSource?: string | null;
   prizeTiersConfig?: PrizeTierConfigItem[] | null;
   officialSource: string;
   isVerified: boolean;
@@ -66,8 +64,22 @@ interface RuleVersionItem {
   validTo: string | null;
 }
 
+interface TariffVersionItem {
+  id: number;
+  versionNumber: number;
+  simpleBetPriceCents: number | null;
+  currency: string;
+  validFrom: string;
+  validTo: string | null;
+  officialSource: string;
+  sourceUrl?: string | null;
+  isVerified: boolean;
+  notes?: string | null;
+}
+
 interface LotteryDetailResponse extends LotterySummaryItem {
   ruleVersions: RuleVersionItem[];
+  tariffVersions?: TariffVersionItem[];
 }
 
 interface ContestReferenceItem {
@@ -665,6 +677,11 @@ export const MathLabView: React.FC = () => {
     );
   }, [selectedLotteryDetail, effectiveReferenceDate, referenceMode, selectedContest]);
 
+  const activeTariff = useMemo(() => {
+    if (!selectedLotteryDetail?.tariffVersions?.length) return null;
+    return selectActiveTariffVersion(selectedLotteryDetail.tariffVersions, effectiveReferenceDate);
+  }, [selectedLotteryDetail, effectiveReferenceDate]);
+
   const temporalDiagnostic = useMemo(() => {
     const versions = selectedLotteryDetail?.ruleVersions ?? [];
     const verifiedCount = versions.filter((r) => r.isVerified).length;
@@ -1221,14 +1238,18 @@ export const MathLabView: React.FC = () => {
                       <span>
                         Data de referência: {effectiveReferenceDate.toISOString().slice(0, 10)}
                       </span>
-                      {activeVerifiedRule.simpleBetPriceCents != null && (
-                        <span className="text-[#E5C158]">
-                          Aposta simples oficial:{' '}
-                          {formatBrlFromCentsStr(activeVerifiedRule.simpleBetPriceCents)}
-                          {activeVerifiedRule.priceUpdatedAt
-                            ? ` (atualizado em ${activeVerifiedRule.priceUpdatedAt.slice(0, 10)})`
-                            : ''}
-                        </span>
+                      {activeTariff && (
+                        activeTariff.isVerified && activeTariff.simpleBetPriceCents != null ? (
+                          <span className="text-[#E5C158]">
+                            Aposta simples oficial (Tarifa v{activeTariff.versionNumber}):{' '}
+                            {formatBrlFromCentsStr(activeTariff.simpleBetPriceCents)} (vigência{' '}
+                            {activeTariff.validFrom.slice(0, 10)})
+                          </span>
+                        ) : (
+                          <span className="text-amber-300/90">
+                            Tarifa histórica v{activeTariff.versionNumber} aguardando comprovação documental
+                          </span>
+                        )
                       )}
                     </div>
                   </div>

@@ -1,4 +1,4 @@
-import { and, eq, gt, notInArray } from 'drizzle-orm';
+import { and, eq, gt, inArray, notInArray } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   contests,
@@ -681,11 +681,26 @@ export async function ensureInitialCatalogSeeded() {
       }
     }
 
-    // Reclassifica registros legados que ainda utilizavam `official_api` preservando proveniência
+    // Reclassifica estritamente registros legados do adaptador JSON CAIXA, sem classificar outras fontes como `official_portal_endpoint`
     await db
       .update(dataSources)
       .set({ sourceType: 'official_portal_endpoint' })
-      .where(eq(dataSources.sourceType, 'official_api'));
+      .where(
+        and(
+          eq(dataSources.adapterKey, 'caixa_portal_api'),
+          eq(dataSources.sourceType, 'official_api')
+        )
+      );
+
+    await db
+      .update(dataSources)
+      .set({ sourceType: 'legacy_unverified' })
+      .where(
+        and(
+          eq(dataSources.adapterKey, 'manual'),
+          inArray(dataSources.sourceType, ['official_api', 'official_portal_endpoint'])
+        )
+      );
   } catch (error) {
     console.error('Database query failed in ensureInitialCatalogSeeded:', error);
     throw new Error('Failed to synchronize initial lottery catalog.', { cause: error });

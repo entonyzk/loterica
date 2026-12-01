@@ -174,7 +174,7 @@ export const specialEvents = pgTable(
 export const dataSources = pgTable('data_sources', {
   id: serial('id').primaryKey(),
   name: text('name').notNull().unique(),
-  sourceType: text('source_type').notNull(), // 'official_portal' | 'official_portal_endpoint' | 'file_import' | 'manual_verified'
+  sourceType: text('source_type').notNull(), // 'official_portal' | 'official_portal_endpoint' | 'file_import' | 'manual_verified' | 'legacy_unverified'
   endpointUrl: text('endpoint_url').notNull(),
   adapterKey: text('adapter_key').notNull().default('manual'),
   adapterVersion: text('adapter_version').notNull().default('1.0.0'),

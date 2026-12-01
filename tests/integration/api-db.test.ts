@@ -430,10 +430,14 @@ describe('Integração — PostgreSQL (Cloud SQL / TEST_SQL_*) e Autenticação 
     expect(adminOk.status).toBe(200);
     const adminData = await adminOk.json();
     expect(adminData.total).toBeGreaterThanOrEqual(3);
-    const sourceTypes = (adminData.items as Array<{ sourceType: string }>).map((s) => s.sourceType);
+    const items = adminData.items as Array<{ sourceType: string; adapterKey: string }>;
+    const sourceTypes = items.map((s) => s.sourceType);
     expect(sourceTypes).not.toContain('official_api');
     expect(sourceTypes).toContain('official_portal');
     expect(sourceTypes).toContain('official_portal_endpoint');
     expect(sourceTypes).toContain('file_import');
+    expect(
+      items.filter((s) => s.sourceType === 'official_portal_endpoint').every((s) => s.adapterKey === 'caixa_portal_api')
+    ).toBe(true);
   });
 });

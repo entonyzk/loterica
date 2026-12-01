@@ -6,7 +6,7 @@ Cada fonte registrada no PostgreSQL identifica explicitamente sua natureza, `sou
 - **Adaptador do endpoint JSON do portal**: `CAIXA Loterias — Endpoint JSON do Portal (Adaptador Isolado)` (`adapter_key: caixa_portal_api`, `source_type: official_portal_endpoint`, `v1.0.0`) — adaptador HTTP isolado que consulta o endpoint JSON utilizado pelo portal oficial da CAIXA em lotes. **Não** possui contrato REST público formal nem SLA oficial documentado (não é classificado como `official_api`), estando sujeito a rate limits/WAF externos e complementado pela importação tabular oficial.
 - **Importação administrativa CSV/XLSX**: `Importação Administrativa CSV/XLSX` (`adapter_key: tabular_file_import`, `source_type: file_import`, `v1.0.0`) — adaptador determinístico local para importação oficial controlada pelo administrador.
 
-> Compatibilidade de histórico: registros legados previamente gravados como `official_api` em `data_sources` são reclassificados in-place para `official_portal_endpoint` preservando IDs e toda a trilha de proveniência (`result_source_id`, `ingestion_jobs.data_source_id`).
+> Compatibilidade de histórico: registros legados do adaptador JSON (`adapter_key = 'caixa_portal_api'`) previamente gravados como `official_api` em `data_sources` são reclassificados in-place para `official_portal_endpoint` preservando IDs e toda a trilha de proveniência (`result_source_id`, `ingestion_jobs.data_source_id`). Registros legados manuais não vinculados ao adaptador (`adapter_key = 'manual'`) são isolados como `legacy_unverified` para que nenhuma outra fonte seja classificada incorretamente como endpoint do portal CAIXA.
 
 ## 2. Rastreabilidade por Concurso (`contests`)
 Todo concurso persistido contém:

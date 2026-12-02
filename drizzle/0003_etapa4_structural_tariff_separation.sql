@@ -36,11 +36,20 @@ DECLARE
   has_price_source_col BOOLEAN;
   sql_select TEXT;
   rec RECORD;
+  rec_official_source TEXT;
+  rec_price_source TEXT;
   eff_source TEXT;
   eff_source_url TEXT;
+  eff_price_source_note TEXT;
   eff_verified BOOLEAN;
   eff_notes TEXT;
-  already_exists BOOLEAN;
+  reconcile_tag TEXT;
+  reconcile_note TEXT;
+  existing_tariff RECORD;
+  merged_source TEXT;
+  merged_source_url TEXT;
+  merged_notes TEXT;
+  needs_reconcile_note BOOLEAN;
   next_ver INTEGER;
   unpreserved_count INTEGER;
 BEGIN
@@ -80,35 +89,56 @@ BEGIN
         RAISE EXCEPTION 'Migração 0003 abortada: preço negativo (%) em lottery_rule_versions id=%', rec.simple_bet_price_cents, rec.id;
       END IF;
 
-      eff_source := COALESCE(NULLIF(BTRIM(rec.price_source), ''), NULLIF(BTRIM(rec.official_source), ''));
-      IF eff_source IS NULL THEN
+      rec_official_source := NULLIF(BTRIM(rec.official_source), '');
+      rec_price_source := NULLIF(BTRIM(rec.price_source), '');
+
+      IF rec_official_source IS NULL AND rec_price_source IS NULL THEN
         RAISE EXCEPTION 'Migração 0003 abortada: origem documental ausente em lottery_rule_versions id=%', rec.id;
       END IF;
 
-      eff_source_url := CASE
-        WHEN rec.price_source ~* '^https?://' THEN BTRIM(rec.price_source)
-        ELSE NULL
-      END;
+      -- Preserva official_source original sem substituí-lo por URL ou descrição de price_source
+      eff_source := COALESCE(rec_official_source, rec_price_source);
 
-      -- Preserva is_verified apenas quando o registro original já era confiável/verificado e possui fonte e preço válidos
+      -- URLs em price_source vão para source_url; descrições documentais vão para notes
+      IF rec_price_source ~* '^https?://' THEN
+        eff_source_url := rec_price_source;
+        eff_price_source_note := NULL;
+      ELSE
+        eff_source_url := CASE
+          WHEN rec_official_source ~* '^https?://' THEN rec_official_source
+          ELSE NULL
+        END;
+        eff_price_source_note := CASE
+          WHEN rec_price_source IS NOT NULL THEN 'price_source=' || rec_price_source
+          ELSE NULL
+        END;
+      END IF;
+
+      -- Preserva is_verified sem promover registros não verificados
       eff_verified := COALESCE(rec.is_verified, FALSE) AND (rec.simple_bet_price_cents IS NOT NULL) AND (eff_source IS NOT NULL);
 
-      eff_notes := 'Preservado automaticamente de lottery_rule_versions #' || rec.id || ' (v' || rec.version_number || ')'
-        || CASE
-             WHEN rec.price_updated_at IS NOT NULL THEN ' | price_updated_at=' || to_char(rec.price_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-             ELSE ''
-           END;
+      reconcile_tag := 'lottery_rule_versions #' || rec.id || ' (v' || rec.version_number || ')';
 
-      SELECT EXISTS (
-        SELECT 1
-        FROM lottery_tariff_versions t
-        WHERE t.lottery_type_id = rec.lottery_type_id
-          AND t.valid_from = rec.valid_from
-          AND t.valid_to IS NOT DISTINCT FROM rec.valid_to
-          AND t.simple_bet_price_cents IS NOT DISTINCT FROM rec.simple_bet_price_cents
-      ) INTO already_exists;
+      eff_notes := 'Preservado automaticamente de ' || reconcile_tag
+        || CASE WHEN eff_price_source_note IS NOT NULL THEN ' | ' || eff_price_source_note ELSE '' END
+        || CASE WHEN rec.price_updated_at IS NOT NULL THEN ' | price_updated_at=' || to_char(rec.price_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END;
 
-      IF NOT already_exists THEN
+      SELECT
+        t.id,
+        t.official_source,
+        t.source_url,
+        t.is_verified,
+        t.notes
+      INTO existing_tariff
+      FROM lottery_tariff_versions t
+      WHERE t.lottery_type_id = rec.lottery_type_id
+        AND t.simple_bet_price_cents IS NOT DISTINCT FROM rec.simple_bet_price_cents
+        AND t.valid_from = rec.valid_from
+        AND t.valid_to IS NOT DISTINCT FROM rec.valid_to
+      ORDER BY t.version_number ASC, t.id ASC
+      LIMIT 1;
+
+      IF NOT FOUND THEN
         SELECT COALESCE(MAX(version_number), 0) + 1
         INTO next_ver
         FROM lottery_tariff_versions
@@ -138,6 +168,69 @@ BEGIN
           eff_notes
         )
         ON CONFLICT (lottery_type_id, version_number) DO NOTHING;
+      ELSE
+        -- Reconciliação idempotente sem duplicação, sem promover is_verified e sem degradar fonte confiável
+        merged_source := existing_tariff.official_source;
+        IF NOT (COALESCE(existing_tariff.is_verified, FALSE) AND NOT eff_verified) THEN
+          IF NULLIF(BTRIM(existing_tariff.official_source), '') IS NULL THEN
+            merged_source := eff_source;
+          ELSIF existing_tariff.official_source ~* '^https?://' AND NOT (eff_source ~* '^https?://') THEN
+            merged_source := eff_source;
+          ELSIF NOT (eff_source ~* '^https?://')
+            AND char_length(BTRIM(eff_source)) > char_length(BTRIM(existing_tariff.official_source)) THEN
+            merged_source := eff_source;
+          END IF;
+        END IF;
+
+        merged_source_url := existing_tariff.source_url;
+        IF NULLIF(BTRIM(existing_tariff.source_url), '') IS NULL
+          AND eff_source_url IS NOT NULL
+          AND (eff_verified OR NOT COALESCE(existing_tariff.is_verified, FALSE)) THEN
+          merged_source_url := eff_source_url;
+        END IF;
+        IF NULLIF(BTRIM(merged_source_url), '') IS NULL
+          AND existing_tariff.official_source ~* '^https?://' THEN
+          merged_source_url := BTRIM(existing_tariff.official_source);
+        END IF;
+
+        needs_reconcile_note := (COALESCE(existing_tariff.notes, '') NOT LIKE '%' || reconcile_tag || '%')
+          AND (
+            merged_source IS DISTINCT FROM existing_tariff.official_source
+            OR merged_source_url IS DISTINCT FROM existing_tariff.source_url
+            OR eff_source IS DISTINCT FROM existing_tariff.official_source
+            OR eff_price_source_note IS NOT NULL
+            OR rec.price_updated_at IS NOT NULL
+            OR eff_verified IS DISTINCT FROM COALESCE(existing_tariff.is_verified, FALSE)
+          );
+
+        IF needs_reconcile_note THEN
+          reconcile_note := 'Reconciliado com ' || reconcile_tag
+            || ' [official_source_legado=' || eff_source
+            || CASE WHEN merged_source IS DISTINCT FROM existing_tariff.official_source THEN '; official_source_anterior=' || existing_tariff.official_source ELSE '' END
+            || CASE WHEN eff_price_source_note IS NOT NULL THEN '; ' || eff_price_source_note ELSE '' END
+            || CASE WHEN eff_source_url IS NOT NULL AND merged_source_url IS DISTINCT FROM eff_source_url THEN '; source_url_legada=' || eff_source_url ELSE '' END
+            || CASE WHEN rec.price_updated_at IS NOT NULL THEN '; price_updated_at=' || to_char(rec.price_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') ELSE '' END
+            || '; is_verified_legado=' || CASE WHEN eff_verified THEN 'true' ELSE 'false' END
+            || ']';
+
+          merged_notes := CASE
+            WHEN NULLIF(BTRIM(existing_tariff.notes), '') IS NULL THEN reconcile_note
+            ELSE existing_tariff.notes || ' | ' || reconcile_note
+          END;
+        ELSE
+          merged_notes := existing_tariff.notes;
+        END IF;
+
+        IF merged_source IS DISTINCT FROM existing_tariff.official_source
+          OR merged_source_url IS DISTINCT FROM existing_tariff.source_url
+          OR merged_notes IS DISTINCT FROM existing_tariff.notes THEN
+          UPDATE lottery_tariff_versions
+          SET
+            official_source = merged_source,
+            source_url = merged_source_url,
+            notes = merged_notes
+          WHERE id = existing_tariff.id;
+        END IF;
       END IF;
     END LOOP;
 
@@ -178,10 +271,9 @@ SET
 WHERE adapter_key = 'caixa_portal_api'
   AND source_type IN ('official_api', 'official_portal_endpoint');
 
--- Garante que registros legados não vinculados ao adaptador JSON (ex: `manual`) não sejam classificados como `official_portal_endpoint`
+-- Reclassifica apenas registros manuais legados (adapter_key = 'manual') incorretamente marcados como API,
+-- preservando integralmente adaptadores externos legítimos com `official_api`.
 UPDATE data_sources
 SET source_type = 'legacy_unverified'
-WHERE adapter_key <> 'caixa_portal_api'
-  AND adapter_key <> 'caixa_portal'
-  AND adapter_key <> 'tabular_file_import'
+WHERE adapter_key = 'manual'
   AND source_type IN ('official_api', 'official_portal_endpoint');

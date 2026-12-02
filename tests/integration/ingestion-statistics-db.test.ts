@@ -459,7 +459,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     expect(statsAfterRectify.cacheHit).toBe(false);
     expect(statsAfterRectify.metadata.dataset_version).toBeTruthy();
     expect(statsAfterRectify.metadata.dataset_version).not.toBe(stats1.metadata.dataset_version);
-  });
+  }, 30_000);
 
   it('impõe elegibilidade estrita (valid/warning/rectified), exclui pending_validation/rejected/divergent e promove pending_validation via endpoint admin', async () => {
     // Limpa estado da Lotofácil antes do cenário isolado

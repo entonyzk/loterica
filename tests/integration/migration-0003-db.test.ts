@@ -212,8 +212,9 @@ describe('Integração PostgreSQL — Migração 0003 (Preservação Documental,
           (2, 'Lotofácil', 'lotofacil', 'Desc Loto', 'active');
 
         -- Tarifas já existentes em lottery_tariff_versions:
-        -- 7a: Verificada e mais completa (Mega-Sena 600), sem source_url ainda
-        -- 7b: Verificada (Mega-Sena 450), com fonte confiável que NÃO pode ser sobrescrita por legado não verificado
+        -- 6a: Verificada e mais completa (Mega-Sena 600), sem source_url ainda
+        -- 6b: Verificada (Mega-Sena 450), com fonte confiável que NÃO pode ser sobrescrita por legado não verificado
+        -- 7: Verificada porém com documentação incompleta ('CAIXA', sem source_url) -> deve receber metadados confiáveis do legado (Mega-Sena 350 histórico)
         -- 8a: Não verificada com nome curto (Lotofácil 300), recebendo legado verificado com nome mais completo -> mantém is_verified=false!
         -- 8b: Não verificada (Lotofácil 250), recebendo legado também não verificado
         INSERT INTO lottery_tariff_versions (
@@ -221,6 +222,7 @@ describe('Integração PostgreSQL — Migração 0003 (Preservação Documental,
         ) VALUES
           (1, 1, 600, '2025-07-10T00:00:00Z', NULL, 'Portaria CAIXA nº 120/2025 — Diário Oficial da União', NULL, TRUE, 'Cadastro tarifário original'),
           (1, 2, 450, '2019-11-10T00:00:00Z', '2023-04-30T00:00:00Z', 'Portaria SECAP/ME nº 8.061/2019', 'https://loterias.caixa.gov.br/portaria-2019', TRUE, 'Fonte oficial auditada'),
+          (1, 3, 350, '2015-05-24T00:00:00Z', '2019-11-10T00:00:00Z', 'CAIXA', NULL, TRUE, NULL),
           (2, 1, 300, '2023-04-30T00:00:00Z', '2025-07-09T00:00:00Z', 'Resumo curto', NULL, FALSE, 'Rascunho tarifário'),
           (2, 2, 250, '2019-11-10T00:00:00Z', '2023-04-30T00:00:00Z', 'Anotação interna Lotofácil 2019', NULL, FALSE, NULL);
 
@@ -230,12 +232,15 @@ describe('Integração PostgreSQL — Migração 0003 (Preservação Documental,
           rule_scope, simple_bet_price_cents, price_updated_at, price_source,
           valid_from, valid_to, official_source, is_verified, is_locked
         ) VALUES
-          -- 7a: legado verificado menos completo ('CAIXA 2025') mas com price_source URL e price_updated_at
+          -- 6a: legado verificado menos completo ('CAIXA 2025') mas com price_source URL e price_updated_at
           (1, 1, 6, 20, 1, 60, 6, 'structural_and_tariff', 600, '2025-07-10T08:00:00Z', 'https://loterias.caixa.gov.br/tarifa-2025',
            '2025-07-10T00:00:00Z', NULL, 'CAIXA 2025', TRUE, FALSE),
-          -- 7b: legado NÃO verificado com texto longo que não pode sobrescrever fonte confiável
+          -- 6b: legado NÃO verificado com texto longo que não pode sobrescrever fonte confiável
           (1, 2, 6, 15, 1, 60, 6, 'structural_and_tariff', 450, '2019-11-10T10:00:00Z', 'https://nao-confiavel.example/tarifa',
            '2019-11-10T00:00:00Z', '2023-04-30T00:00:00Z', 'Texto longo não auditado que não deve substituir a fonte verificada existente', FALSE, TRUE),
+          -- 7: legado verificado com documentação completa enriquecendo tarifa verificada incompleta ('CAIXA')
+          (1, 3, 6, 15, 1, 60, 6, 'structural_and_tariff', 350, '2015-05-24T09:00:00Z', 'https://loterias.caixa.gov.br/portaria-2015',
+           '2015-05-24T00:00:00Z', '2019-11-10T00:00:00Z', 'Caixa Econômica Federal — Portaria SEAE/MF nº 26/2015', TRUE, TRUE),
           -- 8a: legado com descrição mais completa e is_verified=true encontrando tarifa existente com is_verified=false -> não auto-promove!
           (2, 1, 15, 20, 1, 25, 15, 'structural_and_tariff', 300, '2023-04-30T09:00:00Z', 'https://loterias.caixa.gov.br/lotofacil-2023',
            '2023-04-30T00:00:00Z', '2025-07-09T00:00:00Z', 'Caixa Econômica Federal — Comunicado Tarifário Lotofácil 2023', TRUE, TRUE),
@@ -255,11 +260,11 @@ describe('Integração PostgreSQL — Migração 0003 (Preservação Documental,
 
       // Idempotência exata e zero duplicações
       expect(firstRun.rows).toEqual(secondRun.rows);
-      expect(secondRun.rows.length).toBe(4);
+      expect(secondRun.rows.length).toBe(5);
 
       const rows = secondRun.rows as TariffRow[];
 
-      // 7a: Mantém official_source mais completa, preenche source_url faltante, preserva is_verified=true e registra reconciliação
+      // 6a: Mantém official_source mais completa, preenche source_url faltante, preserva is_verified=true e registra reconciliação
       const t600 = rows.find((r) => r.lottery_type_id === 1 && r.simple_bet_price_cents === 600)!;
       expect(t600.official_source).toBe('Portaria CAIXA nº 120/2025 — Diário Oficial da União');
       expect(t600.source_url).toBe('https://loterias.caixa.gov.br/tarifa-2025');
@@ -267,12 +272,20 @@ describe('Integração PostgreSQL — Migração 0003 (Preservação Documental,
       expect(t600.notes).toContain('Reconciliado com lottery_rule_versions');
       expect(t600.notes).toContain('price_updated_at=2025-07-10T08:00:00Z');
 
-      // 7b: Não substitui fonte confiável verificada por registro legado não verificado
+      // 6b: Não substitui fonte confiável verificada por registro legado não verificado
       const t450 = rows.find((r) => r.lottery_type_id === 1 && r.simple_bet_price_cents === 450)!;
       expect(t450.official_source).toBe('Portaria SECAP/ME nº 8.061/2019');
       expect(t450.source_url).toBe('https://loterias.caixa.gov.br/portaria-2019');
       expect(t450.is_verified).toBe(true);
       expect(t450.notes).toContain('is_verified_legado=false');
+
+      // 7: Tarifa existente verificada com documentação incompleta recebe metadados confiáveis do legado
+      const t350 = rows.find((r) => r.lottery_type_id === 1 && r.simple_bet_price_cents === 350)!;
+      expect(t350.official_source).toBe('Caixa Econômica Federal — Portaria SEAE/MF nº 26/2015');
+      expect(t350.source_url).toBe('https://loterias.caixa.gov.br/portaria-2015');
+      expect(t350.is_verified).toBe(true);
+      expect(t350.notes).toContain('official_source_anterior=CAIXA');
+      expect(t350.notes).toContain('price_updated_at=2015-05-24T09:00:00Z');
 
       // 8a: Tarifa já existente não verificada NÃO se transforma em verificada automaticamente
       const t300 = rows.find((r) => r.lottery_type_id === 2 && r.simple_bet_price_cents === 300)!;
@@ -310,6 +323,11 @@ describe('Integração PostgreSQL — Migração 0003 (Preservação Documental,
       `);
 
       await client.query(migration0003Sql);
+      const afterFirst = await client.query<{ name: string; source_type: string }>(
+        "SELECT name, source_type FROM data_sources WHERE adapter_key = 'caixa_portal_api'"
+      );
+      expect(afterFirst.rows[0]?.source_type).toBe('official_portal_endpoint');
+
       await client.query(migration0003Sql);
 
       const sourcesRes = await client.query<{

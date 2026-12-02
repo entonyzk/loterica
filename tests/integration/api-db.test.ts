@@ -1,23 +1,22 @@
 import http from 'node:http';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server.ts';
-import { db, hasDatabaseCredentials } from '../../src/db/index.ts';
+import { db } from '../../src/db/index.ts';
 import { auditLogs, contests, lotteryRuleVersions, lotteryTypes, users } from '../../src/db/schema.ts';
 import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import { assertExclusiveDisposableTestDatabase } from './test-db-guard.ts';
 
-describe('Integração — PostgreSQL (Cloud SQL / TEST_SQL_*) e Autenticação Firebase + RBAC', () => {
+describe('Integração — PostgreSQL de Teste (TEST_SQL_*) e Autenticação Firebase + RBAC', () => {
   let server: http.Server;
   let baseUrl = '';
+  let testDbVerified = false;
   const createdTestUids: string[] = [];
   const createdTestLotteryIds: number[] = [];
 
   beforeAll(async () => {
-    if (!hasDatabaseCredentials()) {
-      throw new Error(
-        'Credenciais PostgreSQL ausentes (configure SQL_* ou TEST_SQL_* para NODE_ENV=test) para executar a suíte de integração.'
-      );
-    }
+    await assertExclusiveDisposableTestDatabase();
+    testDbVerified = true;
 
     const app = createApp();
     await new Promise<void>((resolve) => {
@@ -31,13 +30,33 @@ describe('Integração — PostgreSQL (Cloud SQL / TEST_SQL_*) e Autenticação 
 
   afterAll(async () => {
     vi.restoreAllMocks();
-    for (const lid of createdTestLotteryIds) {
-      await db.delete(contests).where(eq(contests.lotteryTypeId, lid)).catch(() => undefined);
-      await db.delete(lotteryTypes).where(eq(lotteryTypes.id, lid)).catch(() => undefined);
-    }
-    for (const uid of createdTestUids) {
-      await db.delete(auditLogs).where(eq(auditLogs.actorUid, uid)).catch(() => undefined);
-      await db.delete(users).where(eq(users.uid, uid)).catch(() => undefined);
+    if (testDbVerified) {
+      await assertExclusiveDisposableTestDatabase();
+      for (const lid of createdTestLotteryIds) {
+        await db.delete(contests).where(eq(contests.lotteryTypeId, lid)).catch(() => undefined);
+        await db.delete(lotteryTypes).where(eq(lotteryTypes.id, lid)).catch(() => undefined);
+      }
+      if (createdTestUids.length > 0) {
+        const createdUsers = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(inArray(users.uid, createdTestUids));
+        const userIds = createdUsers.map((u) => u.id);
+        if (userIds.length > 0) {
+          await db
+            .delete(auditLogs)
+            .where(inArray(auditLogs.actorUserId, userIds))
+            .catch(() => undefined);
+        }
+        await db
+          .delete(auditLogs)
+          .where(inArray(auditLogs.actorUid, createdTestUids))
+          .catch(() => undefined);
+        await db
+          .delete(users)
+          .where(inArray(users.uid, createdTestUids))
+          .catch(() => undefined);
+      }
     }
     if (server) {
       await new Promise<void>((resolve, reject) => {

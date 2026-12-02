@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server.ts';
 import { buildMinimalXlsxBuffer } from '../../server/modules/ingestion/parsers/xlsx-parser.ts';
@@ -10,7 +10,7 @@ import {
   executeCaixaSync,
   resumeIngestionJob,
 } from '../../server/modules/ingestion/service.ts';
-import { db, hasDatabaseCredentials } from '../../src/db/index.ts';
+import { db } from '../../src/db/index.ts';
 import {
   analysisHistory,
   auditLogs,
@@ -24,6 +24,7 @@ import {
   users,
 } from '../../src/db/schema.ts';
 import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import { assertExclusiveDisposableTestDatabase } from './test-db-guard.ts';
 
 const PY_BRIDGE_SCRIPT = `
 import json, sys
@@ -140,15 +141,36 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
   let pyServer: http.Server;
   let baseUrl = '';
   let prevMathEngineUrl: string | undefined;
+  let testDbVerified = false;
 
-  const adminUid = `etapa4-admin-${Date.now()}`;
-  const userUid = `etapa4-user-${Date.now()}`;
-  const createdContestIds: number[] = [];
-  const createdJobIds: number[] = [];
+  const runMarker = `run-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const adminUid = `etapa4-admin-${runMarker}`;
+  const userUid = `etapa4-user-${runMarker}`;
+  const createdContestIds = new Set<number>();
+  const createdJobIds = new Set<number>();
+  const createdDatasetVersionIds = new Set<number>();
+  const baselineDatasetVersionIds = new Set<number>();
+
+  /**
+   * Os endpoints `/api/statistics/:lottery` agregam todos os concursos elegíveis da modalidade.
+   * Portanto, isolar o estado inicial de uma modalidade exige obrigatoriamente um banco de teste
+   * descartável exclusivo (`*_test`), validado via `assertExclusiveDisposableTestDatabase()` antes
+   * de qualquer exclusão — nunca executável contra produção ou staging.
+   */
+  async function resetDisposableModalityState(lotteryTypeId: number, _reason: string) {
+    await assertExclusiveDisposableTestDatabase();
+    await db.delete(dataValidationIssues).where(eq(dataValidationIssues.lotteryTypeId, lotteryTypeId));
+    await db.delete(contests).where(eq(contests.lotteryTypeId, lotteryTypeId));
+    await db.delete(datasetVersions).where(eq(datasetVersions.lotteryTypeId, lotteryTypeId));
+  }
 
   beforeAll(async () => {
-    if (!hasDatabaseCredentials()) {
-      throw new Error('Credenciais PostgreSQL ausentes para suíte de integração Etapa 4.');
+    await assertExclusiveDisposableTestDatabase();
+    testDbVerified = true;
+
+    const existingDs = await db.select({ id: datasetVersions.id }).from(datasetVersions);
+    for (const row of existingDs) {
+      baselineDatasetVersionIds.add(row.id);
     }
 
     prevMathEngineUrl = process.env.MATH_ENGINE_URL;
@@ -222,26 +244,93 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
       process.env.MATH_ENGINE_URL = prevMathEngineUrl;
     }
 
-    // Limpeza estrita para manter o banco limpo para api-db.test.ts
-    const userRows = await db
-      .select({ id: users.id, uid: users.uid })
-      .from(users)
-      .where(inArray(users.uid, [adminUid, userUid]));
-    const userIds = userRows.map((u) => u.id);
+    if (testDbVerified) {
+      await assertExclusiveDisposableTestDatabase();
 
-    if (userIds.length > 0) {
-      await db.delete(analysisHistory).where(inArray(analysisHistory.userId, userIds));
-      await db.delete(auditLogs).where(inArray(auditLogs.actorUserId, userIds));
-    }
-    await db.delete(auditLogs).where(inArray(auditLogs.actorUid, [adminUid, userUid]));
-    await db.delete(dataValidationIssues);
-    await db.delete(ingestionJobItems);
-    await db.delete(contestRevisions);
-    await db.delete(contests);
-    await db.delete(ingestionJobs);
-    await db.delete(datasetVersions);
-    if (userIds.length > 0) {
-      await db.delete(users).where(inArray(users.id, userIds));
+      // Remove apenas os registros criados nesta execução (rastreados por UID, jobId, contestId e datasetVersionId).
+      // Para cenários que agregam toda a modalidade (estatísticas), o banco precisa ser descartável exclusivo (*_test).
+      const userRows = await db
+        .select({ id: users.id, uid: users.uid })
+        .from(users)
+        .where(inArray(users.uid, [adminUid, userUid]));
+      const userIds = userRows.map((u) => u.id);
+
+      const jobIdsList = Array.from(createdJobIds);
+      if (jobIdsList.length > 0) {
+        const contestsFromJobs = await db
+          .select({ id: contests.id })
+          .from(contests)
+          .where(inArray(contests.ingestionJobId, jobIdsList));
+        for (const c of contestsFromJobs) {
+          createdContestIds.add(c.id);
+        }
+      }
+      const contestIdsList = Array.from(createdContestIds);
+
+      if (userIds.length > 0) {
+        await db.delete(analysisHistory).where(inArray(analysisHistory.userId, userIds));
+        await db.delete(auditLogs).where(inArray(auditLogs.actorUserId, userIds));
+      }
+      await db.delete(auditLogs).where(inArray(auditLogs.actorUid, [adminUid, userUid]));
+
+      if (jobIdsList.length > 0 && contestIdsList.length > 0) {
+        await db
+          .delete(dataValidationIssues)
+          .where(
+            or(
+              inArray(dataValidationIssues.ingestionJobId, jobIdsList),
+              inArray(dataValidationIssues.contestId, contestIdsList)
+            )
+          );
+      } else if (jobIdsList.length > 0) {
+        await db
+          .delete(dataValidationIssues)
+          .where(inArray(dataValidationIssues.ingestionJobId, jobIdsList));
+      } else if (contestIdsList.length > 0) {
+        await db
+          .delete(dataValidationIssues)
+          .where(inArray(dataValidationIssues.contestId, contestIdsList));
+      }
+
+      if (jobIdsList.length > 0) {
+        await db.delete(ingestionJobItems).where(inArray(ingestionJobItems.jobId, jobIdsList));
+      }
+
+      if (contestIdsList.length > 0 && userIds.length > 0) {
+        await db
+          .delete(contestRevisions)
+          .where(
+            or(
+              inArray(contestRevisions.contestId, contestIdsList),
+              inArray(contestRevisions.changedByUserId, userIds)
+            )
+          );
+      } else if (contestIdsList.length > 0) {
+        await db.delete(contestRevisions).where(inArray(contestRevisions.contestId, contestIdsList));
+      }
+
+      if (contestIdsList.length > 0) {
+        await db.delete(contests).where(inArray(contests.id, contestIdsList));
+      }
+
+      if (jobIdsList.length > 0) {
+        await db.delete(ingestionJobs).where(inArray(ingestionJobs.id, jobIdsList));
+      }
+
+      const allDsRows = await db.select({ id: datasetVersions.id }).from(datasetVersions);
+      for (const dsRow of allDsRows) {
+        if (!baselineDatasetVersionIds.has(dsRow.id)) {
+          createdDatasetVersionIds.add(dsRow.id);
+        }
+      }
+      const datasetIdsList = Array.from(createdDatasetVersionIds);
+      if (datasetIdsList.length > 0) {
+        await db.delete(datasetVersions).where(inArray(datasetVersions.id, datasetIdsList));
+      }
+
+      if (userIds.length > 0) {
+        await db.delete(users).where(inArray(users.id, userIds));
+      }
     }
 
     if (appServer) {
@@ -303,7 +392,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     });
     expect(firstPassRes.status).toBe(200);
     const firstPass = await firstPassRes.json();
-    createdJobIds.push(firstPass.jobId);
+    createdJobIds.add(firstPass.jobId);
     expect(firstPass.status).toBe('paused');
     expect(firstPass.partialPaused).toBe(true);
     expect(firstPass.insertedItems).toBe(1);
@@ -345,7 +434,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     });
     expect(xlsxRes.status).toBe(200);
     const xlsxOutcome = await xlsxRes.json();
-    createdJobIds.push(xlsxOutcome.jobId);
+    createdJobIds.add(xlsxOutcome.jobId);
     expect(xlsxOutcome.skippedDuplicates).toBe(1);
     expect(xlsxOutcome.insertedItems).toBe(1);
     expect(xlsxOutcome.gapsDetectedCount).toBeGreaterThanOrEqual(2);
@@ -357,7 +446,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     expect(contestsList.hasVerifiedSourceData).toBe(true);
     expect(contestsList.total).toBe(3);
     for (const item of contestsList.items) {
-      createdContestIds.push(item.id);
+      createdContestIds.add(item.id);
     }
 
     const contest2670 = contestsList.items.find((c: { contestNumber: number }) => c.contestNumber === 2670);
@@ -413,7 +502,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     });
     expect(divRes.status).toBe(200);
     const divOutcome = await divRes.json();
-    createdJobIds.push(divOutcome.jobId);
+    createdJobIds.add(divOutcome.jobId);
     expect(divOutcome.divergentItems).toBe(1);
     expect(divOutcome.insertedItems).toBe(0);
 
@@ -462,14 +551,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
   }, 30_000);
 
   it('impõe elegibilidade estrita (valid/warning/rectified), exclui pending_validation/rejected/divergent e promove pending_validation via endpoint admin', async () => {
-    // Limpa estado da Lotofácil antes do cenário isolado
-    const lotoContests = await db
-      .select({ id: contests.id })
-      .from(contests)
-      .where(eq(contests.lotteryTypeId, 2));
-    if (lotoContests.length > 0) {
-      await db.delete(contests).where(eq(contests.lotteryTypeId, 2));
-    }
+    await resetDisposableModalityState(2, 'isolar amostra de elegibilidade da Lotofácil');
 
     const baseNumbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     const insertSampleContest = async (
@@ -487,9 +569,10 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
           status: validationStatus === 'pending_validation' ? 'draft' : 'published',
           validationStatus,
           sourceUrl: opts?.withSource === false ? null : `local://test/lotofacil/${contestNumber}`,
-          rawContentHash: `hash-loto-${contestNumber}-${Date.now()}`,
+          rawContentHash: `hash-loto-${runMarker}-${contestNumber}`,
         })
         .returning();
+      createdContestIds.add(row.id);
       await db.insert(drawnNumbers).values(
         (opts?.nums ?? baseNumbers).map((n, i) => ({
           contestId: row.id,
@@ -515,6 +598,8 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
       body: JSON.stringify({ lotteryId: 'lotofacil', format: 'csv', csvText: lotoCsv }),
     });
     expect(impLotoRes.status).toBe(200);
+    const impLotoOutcome = await impLotoRes.json();
+    createdJobIds.add(impLotoOutcome.jobId);
 
     // Insere manualmente registros em estados NÃO elegíveis e sem regra
     const pendingWithSource = await insertSampleContest(3003, 'pending_validation', {
@@ -583,17 +668,11 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     expect(lotoStatsAfter.cacheHit).toBe(false);
     expect(lotoStatsAfter.metadata.analyzed_contests_count).toBe(3);
 
-    // Limpa Lotofácil antes do teste de 350 concursos
-    await db.delete(dataValidationIssues).where(eq(dataValidationIssues.lotteryTypeId, 2));
-    await db.delete(contests).where(eq(contests.lotteryTypeId, 2));
-    await db.delete(datasetVersions).where(eq(datasetVersions.lotteryTypeId, 2));
+    await resetDisposableModalityState(2, 'encerramento do cenário de elegibilidade da Lotofácil');
   });
 
   it('executa importação histórica CAIXA de 350 concursos em lotes de 100 com 429, timeout, 404, checkpoint exato, retomada e zero duplicação no PostgreSQL', async () => {
-    // Limpa Mega-Sena para cenário limpo de 350 concursos (#1..#350)
-    await db.delete(dataValidationIssues).where(eq(dataValidationIssues.lotteryTypeId, 1));
-    await db.delete(contests).where(eq(contests.lotteryTypeId, 1));
-    await db.delete(datasetVersions).where(eq(datasetVersions.lotteryTypeId, 1));
+    await resetDisposableModalityState(1, 'cenário limpo de 350 concursos Mega-Sena (#1..#350)');
 
     let fail429Once = true;
     let failTimeoutOnce = true;
@@ -648,7 +727,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
       autoDrainBatches: false,
       provider: mockProvider,
     });
-    createdJobIds.push(step1.jobId);
+    createdJobIds.add(step1.jobId);
     expect(step1.status).toBe('paused');
     expect(step1.partialPaused).toBe(true);
     expect(step1.nextContestNumber).toBe(101);
@@ -695,9 +774,16 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
 
     // Verifica integridade no PostgreSQL: exatamente 348 concursos, #145 e #260 presentes e zero duplicatas
     const storedMega = await db
-      .select({ contestNumber: contests.contestNumber, ruleVersionId: contests.ruleVersionId })
+      .select({
+        id: contests.id,
+        contestNumber: contests.contestNumber,
+        ruleVersionId: contests.ruleVersionId,
+      })
       .from(contests)
-      .where(eq(contests.lotteryTypeId, 1));
+      .where(and(eq(contests.lotteryTypeId, 1), eq(contests.ingestionJobId, step1.jobId)));
+    for (const row of storedMega) {
+      createdContestIds.add(row.id);
+    }
     expect(storedMega.length).toBe(348);
     expect(storedMega.some((c) => c.contestNumber === 145)).toBe(true);
     expect(storedMega.some((c) => c.contestNumber === 260)).toBe(true);
@@ -708,6 +794,9 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
       .select()
       .from(datasetVersions)
       .where(eq(datasetVersions.lotteryTypeId, 1));
+    for (const row of latestDs) {
+      createdDatasetVersionIds.add(row.id);
+    }
     const ds = latestDs[latestDs.length - 1];
     expect(ds.contestsCount).toBe(348);
     expect(ds.totalStoredCount).toBe(348);

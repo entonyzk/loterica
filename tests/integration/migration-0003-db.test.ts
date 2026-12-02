@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { PoolClient } from 'pg';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { createPool, hasDatabaseCredentials } from '../../src/db/index.ts';
+import { createPool } from '../../src/db/index.ts';
+import { assertExclusiveDisposableTestDatabase } from './test-db-guard.ts';
 
 async function preparePre0003TempSchema(client: PoolClient) {
   await client.query('DISCARD TEMP').catch(() => undefined);
@@ -90,18 +91,15 @@ interface TariffRow {
 }
 
 describe('Integração PostgreSQL — Migração 0003 (Preservação Documental, Reconciliação e Fontes)', () => {
-  const pool = createPool();
+  let pool: ReturnType<typeof createPool>;
   const migration0003Sql = fs.readFileSync(
     path.resolve('drizzle/0003_etapa4_structural_tariff_separation.sql'),
     'utf8'
   );
 
   beforeAll(async () => {
-    if (!hasDatabaseCredentials()) {
-      throw new Error(
-        'Credenciais PostgreSQL ausentes para testar a migração 0003.'
-      );
-    }
+    await assertExclusiveDisposableTestDatabase();
+    pool = createPool();
   });
 
   it('1. executa migração em banco vazio de forma idempotente sem inventar tarifas', async () => {

@@ -2,8 +2,75 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import platform
 import random
-from typing import Iterator, List, Sequence, Tuple
+from typing import Dict, Iterator, List, MutableSet, Optional, Sequence, Tuple
+
+SEED_DERIVATION_DOMAIN = "LOTUS_AI_MONTE_CARLO_INDEPENDENT_STREAM_V1"
+SEED_DERIVATION_METHOD = "sha256_domain_separated_63bit"
+
+
+def get_rng_environment_info() -> Dict[str, str]:
+    """Coleta informações reais do ambiente Python e do algoritmo RNG utilizado."""
+    py_impl = platform.python_implementation()
+    py_ver = platform.python_version()
+    rng_cls = random.Random
+    rng_qual = f"{rng_cls.__module__}.{rng_cls.__qualname__}"
+    if py_impl == "CPython":
+        rng_algo = "Mersenne Twister (MT19937)"
+    else:
+        rng_algo = f"{py_impl} stdlib {rng_qual}"
+    return {
+        "python_version": py_ver,
+        "python_implementation": py_impl,
+        "rng_algorithm": rng_algo,
+        "rng_generator_id": f"{rng_qual}:isolated_instance",
+    }
+
+
+def derive_configuration_seed(
+    *,
+    base_seed: int,
+    config_index: int,
+    config_name: str,
+    lottery_code: str,
+    chosen_count: int,
+    reference_bet: Optional[Sequence[int]],
+    max_seed_value: int,
+    used_seeds: Optional[MutableSet[int]] = None,
+) -> int:
+    """
+    Deriva uma seed determinística e livre de overflow no intervalo [0, max_seed_value]
+    via hash criptográfico SHA-256 com domínio separado por configuração.
+    Se `used_seeds` for fornecido, garante ausência de colisões por incremento determinístico de tentativa.
+    """
+    if isinstance(base_seed, bool) or not isinstance(base_seed, int) or base_seed < 0 or base_seed > max_seed_value:
+        raise ValueError(f"base_seed inválida para derivação: {base_seed}.")
+    if isinstance(config_index, bool) or not isinstance(config_index, int) or config_index < 0:
+        raise ValueError("config_index deve ser inteiro >= 0.")
+
+    attempt = 0
+    while True:
+        payload = {
+            "domain": SEED_DERIVATION_DOMAIN,
+            "base_seed": base_seed,
+            "config_index": config_index,
+            "config_name": config_name,
+            "lottery_code": lottery_code,
+            "chosen_count": chosen_count,
+            "reference_bet": list(reference_bet) if reference_bet is not None else None,
+            "attempt": attempt,
+        }
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(encoded).digest()
+        candidate = int.from_bytes(digest[:8], "big") & max_seed_value
+        if used_seeds is None or candidate not in used_seeds:
+            if used_seeds is not None:
+                used_seeds.add(candidate)
+            return candidate
+        attempt += 1
 
 
 def numbers_to_bitmask(numbers: Sequence[int]) -> int:
@@ -44,6 +111,9 @@ class DrawSampler:
         self._population: Tuple[int, ...] = tuple(range(1, universe_size + 1))
         # Instância isolada de RNG: execuções diferentes ou concorrentes não compartilham estado global
         self._rng = random.Random(seed)
+        env_info = get_rng_environment_info()
+        self.rng_algorithm = env_info["rng_algorithm"]
+        self.rng_generator_id = env_info["rng_generator_id"]
 
     def sample_draw(self) -> Tuple[int, ...]:
         """Gera um único sorteio uniforme sem reposição."""

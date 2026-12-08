@@ -7,10 +7,11 @@ import hashlib
 import json
 import time
 import tracemalloc
-from typing import Any, Dict, Iterable, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 import uuid
 
 from ..core.axioms import INDEPENDENCE_AXIOM_STATEMENT, exact_combination_count
+from ..models.registry import REGISTERED_LOTTERY_SPECS
 from .convergence import ConvergenceTracker
 from .metrics import (
     build_hit_distribution_and_comparison,
@@ -21,16 +22,22 @@ from .metrics import (
     compute_theoretical_sum_moments,
     summarize_integer_histogram,
 )
-from .sampling import DrawSampler
+from .sampling import (
+    SEED_DERIVATION_DOMAIN,
+    SEED_DERIVATION_METHOD,
+    DrawSampler,
+    derive_configuration_seed,
+    get_rng_environment_info,
+)
 from .schemas import (
     ConfigurationComparisonResult,
     MonteCarloSimulationConfig,
     MonteCarloSimulationResult,
     SimulationMetadata,
 )
-from .validation import validate_game_configurations, validate_simulation_config
+from .validation import MAX_SEED_VALUE, validate_game_configurations, validate_simulation_config
 
-MONTE_CARLO_ENGINE_VERSION = "1.0.0"
+MONTE_CARLO_ENGINE_VERSION = "1.1.0"
 
 MONTE_CARLO_DISCLAIMER = (
     "Simulação Monte Carlo baseada em amostragem pseudoaleatória uniforme sem reposição "
@@ -38,27 +45,69 @@ MONTE_CARLO_DISCLAIMER = (
     "sorteios futuros, não identificam dezenas 'mais prováveis' e não garantem premiação."
 )
 
+REPRODUCIBILITY_NOTICE = (
+    "A reprodutibilidade bit-a-bit é garantida exclusivamente sob as mesmas condições documentadas de ambiente "
+    "(versão e implementação do Python, algoritmo RNG utilizado, versão do motor Monte Carlo, regras matemáticas "
+    "aplicadas, seed e parâmetros de simulação). A execução em versões diferentes do Python pode não reproduzir "
+    "a mesma sequência apenas com a mesma seed."
+)
 
+
+def _extract_math_rules_payload(lottery_code: str) -> Dict[str, Any]:
+    spec = REGISTERED_LOTTERY_SPECS[lottery_code]
+    return {
+        "lottery_code": spec.code,
+        "math_model_type": spec.math_model_type,
+        "universe_size": spec.universe_size,
+        "drawn_count": spec.drawn_count,
+        "min_numbers_to_choose": spec.min_numbers_to_choose,
+        "max_numbers_to_choose": spec.max_numbers_to_choose,
+        "official_prize_hits": sorted(spec.official_prize_hits) if spec.official_prize_hits is not None else None,
+        "sampling_without_replacement": True,
+        "hypergeometric_exact": True,
+    }
+
+
+def compute_reproducibility_signature(
+    config: MonteCarloSimulationConfig,
+    engine_version: str,
+    env_info: Optional[Dict[str, str]] = None,
+) -> str:
+    """Calcula assinatura SHA-256 canônica cobrindo ambiente Python, RNG, motor, regras e parâmetros."""
+    resolved_env = env_info or get_rng_environment_info()
+    payload = {
+        "environment": {
+            "python_version": resolved_env["python_version"],
+            "python_implementation": resolved_env["python_implementation"],
+            "rng_algorithm": resolved_env["rng_algorithm"],
+            "rng_generator_id": resolved_env["rng_generator_id"],
+        },
+        "engine_version": engine_version,
+        "math_rules": _extract_math_rules_payload(config.lottery_code),
+        "simulation_parameters": {
+            "lottery_code": config.lottery_code,
+            "universe_size": config.universe_size,
+            "drawn_count": config.drawn_count,
+            "num_simulations": config.num_simulations,
+            "seed": config.seed,
+            "chosen_count": config.chosen_count,
+            "reference_bet": list(config.reference_bet) if config.reference_bet is not None else None,
+            "reference_bet_mode": config.reference_bet_mode,
+            "consider_order": config.consider_order,
+            "confidence_level": config.confidence_level,
+            "observation_points": list(config.observation_points),
+        },
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+# Compatibilidade interna com assinatura anterior
 def _compute_reproducibility_signature(
     config: MonteCarloSimulationConfig,
     engine_version: str,
 ) -> str:
-    payload = {
-        "engine_version": engine_version,
-        "lottery_code": config.lottery_code,
-        "universe_size": config.universe_size,
-        "drawn_count": config.drawn_count,
-        "num_simulations": config.num_simulations,
-        "seed": config.seed,
-        "chosen_count": config.chosen_count,
-        "reference_bet": list(config.reference_bet) if config.reference_bet is not None else None,
-        "reference_bet_mode": config.reference_bet_mode,
-        "consider_order": config.consider_order,
-        "confidence_level": config.confidence_level,
-        "observation_points": list(config.observation_points),
-    }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+    return compute_reproducibility_signature(config, engine_version)
 
 
 class MonteCarloEngine:
@@ -95,6 +144,7 @@ class MonteCarloEngine:
             observation_points=observation_points,
         )
 
+        env_info = get_rng_environment_info()
         execution_id = str(uuid.uuid4())
         executed_at_utc = datetime.now(timezone.utc).isoformat()
         started_perf = time.perf_counter()
@@ -346,6 +396,7 @@ class MonteCarloEngine:
             "chosen_count": cfg.chosen_count,
             "reference_bet": list(cfg.reference_bet) if cfg.reference_bet is not None else None,
             "reference_bet_mode": cfg.reference_bet_mode,
+            "math_rules": _extract_math_rules_payload(cfg.lottery_code),
         }
 
         metadata = SimulationMetadata(
@@ -358,12 +409,21 @@ class MonteCarloEngine:
             seed_auto_generated=cfg.seed_auto_generated,
             executed_at_utc=executed_at_utc,
             engine_version=self.engine_version,
+            python_version=env_info["python_version"],
+            python_implementation=env_info["python_implementation"],
+            rng_algorithm=sampler.rng_algorithm,
+            rng_generator_id=sampler.rng_generator_id,
             execution_time_seconds=elapsed,
             simulations_per_second=cfg.num_simulations / elapsed,
             peak_traced_memory_bytes=peak_mem,
             config=cfg.to_dict(),
             mathematical_parameters=math_params,
-            reproducibility_signature=_compute_reproducibility_signature(cfg, self.engine_version),
+            reproducibility_signature=compute_reproducibility_signature(
+                cfg,
+                self.engine_version,
+                env_info=env_info,
+            ),
+            reproducibility_notice=REPRODUCIBILITY_NOTICE,
             independence_axiom_notice=INDEPENDENCE_AXIOM_STATEMENT,
             monte_carlo_disclaimer=MONTE_CARLO_DISCLAIMER,
         )
@@ -394,7 +454,15 @@ class MonteCarloEngine:
         independent_streams: bool = False,
         track_memory: bool = False,
     ) -> ConfigurationComparisonResult:
-        """Compara múltiplas configurações de aposta (ex.: 6 vs 7 vs 8 dezenas) via Monte Carlo."""
+        """
+        Compara múltiplas configurações de aposta (ex.: 6 vs 7 vs 8 dezenas) via Monte Carlo.
+        Por padrão (`independent_streams=False`), usa um fluxo único compartilhado de sorteios
+        para comparação pareada justa e sem ruído adicional entre configurações.
+        Quando `independent_streams=True`, deriva seeds criptograficamente sem overflow de `MAX_SEED_VALUE`.
+        """
+        if not isinstance(independent_streams, bool):
+            raise ValueError("independent_streams deve ser booleano.")
+
         parsed_configs = validate_game_configurations(
             lottery_code=lottery_code,
             configurations=configurations,
@@ -408,39 +476,230 @@ class MonteCarloEngine:
             observation_points=observation_points,
         )
 
+        env_info = get_rng_environment_info()
         comparison_id = str(uuid.uuid4())
         executed_at_utc = datetime.now(timezone.utc).isoformat()
         started = time.perf_counter()
 
-        entries: list[Dict[str, Any]] = []
-        for idx, g_spec in enumerate(parsed_configs):
-            run_seed = (base_cfg.seed + idx) if independent_streams else base_cfg.seed
-            res = self.simulate(
-                lottery_code=base_cfg.lottery_code,
+        entries: List[Dict[str, Any]] = []
+        derived_seeds: List[Dict[str, Any]] = []
+
+        if independent_streams:
+            used_seeds: set[int] = set()
+            for idx, g_spec in enumerate(parsed_configs):
+                run_seed = derive_configuration_seed(
+                    base_seed=base_cfg.seed,
+                    config_index=idx,
+                    config_name=g_spec.name,
+                    lottery_code=base_cfg.lottery_code,
+                    chosen_count=g_spec.chosen_count,
+                    reference_bet=g_spec.reference_bet,
+                    max_seed_value=MAX_SEED_VALUE,
+                    used_seeds=used_seeds,
+                )
+                derived_seeds.append(
+                    {
+                        "config_index": idx,
+                        "name": g_spec.name,
+                        "derived_seed": run_seed,
+                        "derivation_method": SEED_DERIVATION_METHOD,
+                        "domain": SEED_DERIVATION_DOMAIN,
+                    }
+                )
+                res = self.simulate(
+                    lottery_code=base_cfg.lottery_code,
+                    num_simulations=base_cfg.num_simulations,
+                    batch_size=base_cfg.batch_size,
+                    seed=run_seed,
+                    chosen_count=g_spec.chosen_count,
+                    reference_bet=g_spec.reference_bet,
+                    consider_order=False,
+                    confidence_level=base_cfg.confidence_level,
+                    observation_points=base_cfg.observation_points,
+                    track_memory=track_memory,
+                )
+                entries.append(
+                    {
+                        "configuration": g_spec.to_dict(),
+                        "execution_id": res.metadata.execution_id,
+                        "seed_used": res.metadata.seed,
+                        "seed_derivation_method": SEED_DERIVATION_METHOD,
+                        "seed_domain": SEED_DERIVATION_DOMAIN,
+                        "reproducibility_signature": res.metadata.reproducibility_signature,
+                        "processing_time_seconds": res.metadata.execution_time_seconds,
+                        "hit_statistics": res.hit_statistics,
+                        "hit_distribution": res.hit_distribution,
+                        "theoretical_comparison": res.theoretical_comparison,
+                        "convergence_summary": res.convergence_report.get("summary"),
+                    }
+                )
+        else:
+            # Fluxo compartilhado pareado: gera cada sorteio uma única vez e avalia todas as configurações
+            sampler = DrawSampler(
+                universe_size=base_cfg.universe_size,
+                drawn_count=base_cfg.drawn_count,
+                seed=base_cfg.seed,
+                preserve_order=False,
+            )
+            num_configs = len(parsed_configs)
+            bet_lookups: List[tuple[int, ...]] = []
+            hit_counts_list: List[List[int]] = []
+            trackers: List[ConvergenceTracker] = []
+            config_exec_times = [0.0] * num_configs
+
+            for g_spec in parsed_configs:
+                bet_set = set(g_spec.reference_bet or ())
+                bet_lookups.append(
+                    tuple(1 if x in bet_set else 0 for x in range(base_cfg.universe_size + 1))
+                )
+                max_hits = min(base_cfg.drawn_count, g_spec.chosen_count)
+                hit_counts_list.append([0] * (max_hits + 1))
+                trackers.append(
+                    ConvergenceTracker(
+                        universe_size=base_cfg.universe_size,
+                        drawn_count=base_cfg.drawn_count,
+                        chosen_count=g_spec.chosen_count,
+                        observation_points=base_cfg.observation_points,
+                        confidence_level=base_cfg.confidence_level,
+                    )
+                )
+
+            number_counts = [0] * (base_cfg.universe_size + 1)
+            obs_points = base_cfg.observation_points
+            obs_idx = 0
+            next_milestone = obs_points[0] if obs_points else None
+            processed = 0
+            total_sum_acc = 0
+            total_evens_acc = 0
+
+            for _batch_idx, batch_draws in sampler.iter_batches(
                 num_simulations=base_cfg.num_simulations,
                 batch_size=base_cfg.batch_size,
-                seed=run_seed,
-                chosen_count=g_spec.chosen_count,
-                reference_bet=g_spec.reference_bet,
-                consider_order=False,
-                confidence_level=base_cfg.confidence_level,
-                observation_points=base_cfg.observation_points,
-                track_memory=track_memory,
-            )
-            entries.append(
-                {
-                    "configuration": g_spec.to_dict(),
-                    "execution_id": res.metadata.execution_id,
-                    "seed_used": res.metadata.seed,
-                    "reproducibility_signature": res.metadata.reproducibility_signature,
-                    "hit_statistics": res.hit_statistics,
-                    "hit_distribution": res.hit_distribution,
-                    "theoretical_comparison": res.theoretical_comparison,
-                    "convergence_summary": res.convergence_report.get("summary"),
-                }
-            )
+            ):
+                batch_len = len(batch_draws)
+                cursor = 0
+                while cursor < batch_len:
+                    if next_milestone is not None:
+                        until_milestone = next_milestone - processed
+                        take = batch_len - cursor
+                        if until_milestone < take:
+                            take = until_milestone
+                    else:
+                        take = batch_len - cursor
+
+                    sub_end = cursor + take
+                    sub_draws = batch_draws[cursor:sub_end]
+
+                    for draw in sub_draws:
+                        d_sum = 0
+                        evens = 0
+                        for x in draw:
+                            number_counts[x] += 1
+                            d_sum += x
+                            if (x & 1) == 0:
+                                evens += 1
+                        total_sum_acc += d_sum
+                        total_evens_acc += evens
+
+                    for c_idx in range(num_configs):
+                        c_start = time.perf_counter()
+                        b_lookup = bet_lookups[c_idx]
+                        h_counts = hit_counts_list[c_idx]
+                        for draw in sub_draws:
+                            hits = 0
+                            for x in draw:
+                                if b_lookup[x]:
+                                    hits += 1
+                            h_counts[hits] += 1
+                        config_exec_times[c_idx] += time.perf_counter() - c_start
+
+                    processed += take
+                    cursor = sub_end
+
+                    if next_milestone is not None and processed == next_milestone:
+                        for c_idx in range(num_configs):
+                            c_start = time.perf_counter()
+                            trackers[c_idx].record_checkpoint(
+                                simulations_completed=processed,
+                                number_counts=number_counts,
+                                total_sum_acc=total_sum_acc,
+                                total_evens_acc=total_evens_acc,
+                                hit_counts=hit_counts_list[c_idx],
+                            )
+                            config_exec_times[c_idx] += time.perf_counter() - c_start
+                        obs_idx += 1
+                        next_milestone = obs_points[obs_idx] if obs_idx < len(obs_points) else None
+
+            for idx, g_spec in enumerate(parsed_configs):
+                c_start = time.perf_counter()
+                cfg_for_sig = MonteCarloSimulationConfig(
+                    lottery_code=base_cfg.lottery_code,
+                    universe_size=base_cfg.universe_size,
+                    drawn_count=base_cfg.drawn_count,
+                    num_simulations=base_cfg.num_simulations,
+                    batch_size=base_cfg.batch_size,
+                    seed=base_cfg.seed,
+                    seed_auto_generated=base_cfg.seed_auto_generated,
+                    chosen_count=g_spec.chosen_count,
+                    reference_bet=g_spec.reference_bet,
+                    reference_bet_mode=g_spec.reference_bet_mode,
+                    consider_order=False,
+                    confidence_level=base_cfg.confidence_level,
+                    observation_points=base_cfg.observation_points,
+                )
+                hit_distribution, theoretical_comparison = build_hit_distribution_and_comparison(
+                    lottery_code=base_cfg.lottery_code,
+                    universe_size=base_cfg.universe_size,
+                    drawn_count=base_cfg.drawn_count,
+                    chosen_count=g_spec.chosen_count,
+                    hit_counts=hit_counts_list[idx],
+                    num_simulations=base_cfg.num_simulations,
+                    confidence_level=base_cfg.confidence_level,
+                )
+                theo_hit_mean, theo_hit_std = compute_theoretical_hit_moments(
+                    base_cfg.universe_size,
+                    base_cfg.drawn_count,
+                    g_spec.chosen_count,
+                )
+                hit_statistics = summarize_integer_histogram(
+                    hit_counts_list[idx],
+                    base_cfg.num_simulations,
+                    theoretical_mean=theo_hit_mean,
+                    theoretical_std_dev=theo_hit_std,
+                )
+                conv_report = trackers[idx].build_report()
+                config_exec_times[idx] += time.perf_counter() - c_start
+
+                entries.append(
+                    {
+                        "configuration": g_spec.to_dict(),
+                        "execution_id": str(uuid.uuid4()),
+                        "seed_used": base_cfg.seed,
+                        "seed_derivation_method": "shared_base_seed",
+                        "seed_domain": None,
+                        "reproducibility_signature": compute_reproducibility_signature(
+                            cfg_for_sig,
+                            self.engine_version,
+                            env_info=env_info,
+                        ),
+                        "processing_time_seconds": max(1e-9, config_exec_times[idx]),
+                        "hit_statistics": hit_statistics,
+                        "hit_distribution": hit_distribution,
+                        "theoretical_comparison": theoretical_comparison,
+                        "convergence_summary": conv_report.get("summary"),
+                    }
+                )
 
         elapsed = max(1e-9, time.perf_counter() - started)
+        methodology = (
+            "independent_cryptographic_streams"
+            if independent_streams
+            else "shared_paired_draw_stream"
+        )
+        seed_method = (
+            SEED_DERIVATION_METHOD if independent_streams else "shared_base_seed"
+        )
+
         return ConfigurationComparisonResult(
             comparison_id=comparison_id,
             lottery_code=base_cfg.lottery_code,
@@ -448,10 +707,18 @@ class MonteCarloEngine:
             batch_size=base_cfg.batch_size,
             seed=base_cfg.seed,
             same_draw_stream_for_comparison=not independent_streams,
+            comparison_methodology=methodology,
+            seed_derivation_method=seed_method,
+            derived_seeds=derived_seeds,
             executed_at_utc=executed_at_utc,
             engine_version=self.engine_version,
+            python_version=env_info["python_version"],
+            python_implementation=env_info["python_implementation"],
+            rng_algorithm=env_info["rng_algorithm"],
+            rng_generator_id=env_info["rng_generator_id"],
             execution_time_seconds=elapsed,
             configurations=entries,
+            reproducibility_notice=REPRODUCIBILITY_NOTICE,
             independence_axiom_notice=INDEPENDENCE_AXIOM_STATEMENT,
             monte_carlo_disclaimer=MONTE_CARLO_DISCLAIMER,
         )

@@ -73,12 +73,17 @@ class SimulationMetadata:
     seed_auto_generated: bool
     executed_at_utc: str
     engine_version: str
+    python_version: str
+    python_implementation: str
+    rng_algorithm: str
+    rng_generator_id: str
     execution_time_seconds: float
     simulations_per_second: float
     peak_traced_memory_bytes: int
     config: Dict[str, Any]
     mathematical_parameters: Dict[str, Any]
     reproducibility_signature: str
+    reproducibility_notice: str
     independence_axiom_notice: str
     monte_carlo_disclaimer: str
 
@@ -145,10 +150,18 @@ class ConfigurationComparisonResult:
     batch_size: int
     seed: int
     same_draw_stream_for_comparison: bool
+    comparison_methodology: str
+    seed_derivation_method: str
+    derived_seeds: List[Dict[str, Any]]
     executed_at_utc: str
     engine_version: str
+    python_version: str
+    python_implementation: str
+    rng_algorithm: str
+    rng_generator_id: str
     execution_time_seconds: float
     configurations: List[Dict[str, Any]]
+    reproducibility_notice: str
     independence_axiom_notice: str
     monte_carlo_disclaimer: str
 

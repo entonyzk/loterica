@@ -4,8 +4,10 @@ from .convergence import CONVERGENCE_DISCLAIMER, ConvergenceTracker
 from .engine import (
     MONTE_CARLO_DISCLAIMER,
     MONTE_CARLO_ENGINE_VERSION,
+    REPRODUCIBILITY_NOTICE,
     MonteCarloEngine,
     compare_game_configurations,
+    compute_reproducibility_signature,
     run_monte_carlo_simulation,
 )
 from .metrics import (
@@ -22,7 +24,14 @@ from .metrics import (
     summarize_integer_histogram,
     wilson_score_interval,
 )
-from .sampling import DrawSampler, numbers_to_bitmask
+from .sampling import (
+    SEED_DERIVATION_DOMAIN,
+    SEED_DERIVATION_METHOD,
+    DrawSampler,
+    derive_configuration_seed,
+    get_rng_environment_info,
+    numbers_to_bitmask,
+)
 from .schemas import (
     BinomialConfidenceInterval,
     ConfigurationComparisonResult,
@@ -67,6 +76,9 @@ __all__ = [
     "MonteCarloEngine",
     "MonteCarloSimulationConfig",
     "MonteCarloSimulationResult",
+    "REPRODUCIBILITY_NOTICE",
+    "SEED_DERIVATION_DOMAIN",
+    "SEED_DERIVATION_METHOD",
     "SimulationMetadata",
     "build_hit_distribution_and_comparison",
     "build_number_frequencies",
@@ -76,8 +88,11 @@ __all__ = [
     "clopper_pearson_interval",
     "compare_game_configurations",
     "compute_binomial_ci",
+    "compute_reproducibility_signature",
     "compute_theoretical_hit_moments",
     "compute_theoretical_sum_moments",
+    "derive_configuration_seed",
+    "get_rng_environment_info",
     "get_supported_monte_carlo_spec",
     "normal_quantile",
     "numbers_to_bitmask",

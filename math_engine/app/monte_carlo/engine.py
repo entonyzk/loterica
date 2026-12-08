@@ -89,6 +89,7 @@ def compute_reproducibility_signature(
             "universe_size": config.universe_size,
             "drawn_count": config.drawn_count,
             "num_simulations": config.num_simulations,
+            "batch_size": config.batch_size,
             "seed": config.seed,
             "chosen_count": config.chosen_count,
             "reference_bet": list(config.reference_bet) if config.reference_bet is not None else None,
@@ -153,7 +154,6 @@ class MonteCarloEngine:
         if track_memory and not tracemalloc.is_tracing():
             tracemalloc.start()
             tracemalloc_started_here = True
-        if track_memory:
             tracemalloc.reset_peak()
 
         try:
@@ -476,6 +476,9 @@ class MonteCarloEngine:
             observation_points=observation_points,
         )
 
+        if not isinstance(track_memory, bool):
+            raise ValueError("track_memory deve ser booleano.")
+
         env_info = get_rng_environment_info()
         comparison_id = str(uuid.uuid4())
         executed_at_utc = datetime.now(timezone.utc).isoformat()
@@ -483,6 +486,8 @@ class MonteCarloEngine:
 
         entries: List[Dict[str, Any]] = []
         derived_seeds: List[Dict[str, Any]] = []
+        peak_traced_memory_bytes = 0
+        external_tracemalloc_active = tracemalloc.is_tracing() if track_memory else False
 
         if independent_streams:
             used_seeds: set[int] = set()
@@ -518,6 +523,8 @@ class MonteCarloEngine:
                     observation_points=base_cfg.observation_points,
                     track_memory=track_memory,
                 )
+                if track_memory and res.metadata.peak_traced_memory_bytes > peak_traced_memory_bytes:
+                    peak_traced_memory_bytes = res.metadata.peak_traced_memory_bytes
                 entries.append(
                     {
                         "configuration": g_spec.to_dict(),
@@ -527,108 +534,141 @@ class MonteCarloEngine:
                         "seed_domain": SEED_DERIVATION_DOMAIN,
                         "reproducibility_signature": res.metadata.reproducibility_signature,
                         "processing_time_seconds": res.metadata.execution_time_seconds,
+                        "peak_traced_memory_bytes": res.metadata.peak_traced_memory_bytes,
                         "hit_statistics": res.hit_statistics,
                         "hit_distribution": res.hit_distribution,
                         "theoretical_comparison": res.theoretical_comparison,
                         "convergence_summary": res.convergence_report.get("summary"),
                     }
                 )
+            memory_scope = (
+                "disabled"
+                if not track_memory
+                else (
+                    "independent_streams_existing_tracemalloc_session"
+                    if external_tracemalloc_active
+                    else "independent_streams_max_tracemalloc"
+                )
+            )
         else:
             # Fluxo compartilhado pareado: gera cada sorteio uma única vez e avalia todas as configurações
-            sampler = DrawSampler(
-                universe_size=base_cfg.universe_size,
-                drawn_count=base_cfg.drawn_count,
-                seed=base_cfg.seed,
-                preserve_order=False,
-            )
-            num_configs = len(parsed_configs)
-            bet_lookups: List[tuple[int, ...]] = []
-            hit_counts_list: List[List[int]] = []
-            trackers: List[ConvergenceTracker] = []
-            config_exec_times = [0.0] * num_configs
+            tracemalloc_started_here = False
+            if track_memory and not tracemalloc.is_tracing():
+                tracemalloc.start()
+                tracemalloc_started_here = True
+                tracemalloc.reset_peak()
 
-            for g_spec in parsed_configs:
-                bet_set = set(g_spec.reference_bet or ())
-                bet_lookups.append(
-                    tuple(1 if x in bet_set else 0 for x in range(base_cfg.universe_size + 1))
+            try:
+                sampler = DrawSampler(
+                    universe_size=base_cfg.universe_size,
+                    drawn_count=base_cfg.drawn_count,
+                    seed=base_cfg.seed,
+                    preserve_order=False,
                 )
-                max_hits = min(base_cfg.drawn_count, g_spec.chosen_count)
-                hit_counts_list.append([0] * (max_hits + 1))
-                trackers.append(
-                    ConvergenceTracker(
-                        universe_size=base_cfg.universe_size,
-                        drawn_count=base_cfg.drawn_count,
-                        chosen_count=g_spec.chosen_count,
-                        observation_points=base_cfg.observation_points,
-                        confidence_level=base_cfg.confidence_level,
+                num_configs = len(parsed_configs)
+                bet_lookups: List[tuple[int, ...]] = []
+                hit_counts_list: List[List[int]] = []
+                trackers: List[ConvergenceTracker] = []
+                config_exec_times = [0.0] * num_configs
+
+                for g_spec in parsed_configs:
+                    bet_set = set(g_spec.reference_bet or ())
+                    bet_lookups.append(
+                        tuple(1 if x in bet_set else 0 for x in range(base_cfg.universe_size + 1))
                     )
-                )
+                    max_hits = min(base_cfg.drawn_count, g_spec.chosen_count)
+                    hit_counts_list.append([0] * (max_hits + 1))
+                    trackers.append(
+                        ConvergenceTracker(
+                            universe_size=base_cfg.universe_size,
+                            drawn_count=base_cfg.drawn_count,
+                            chosen_count=g_spec.chosen_count,
+                            observation_points=base_cfg.observation_points,
+                            confidence_level=base_cfg.confidence_level,
+                        )
+                    )
 
-            number_counts = [0] * (base_cfg.universe_size + 1)
-            obs_points = base_cfg.observation_points
-            obs_idx = 0
-            next_milestone = obs_points[0] if obs_points else None
-            processed = 0
-            total_sum_acc = 0
-            total_evens_acc = 0
+                number_counts = [0] * (base_cfg.universe_size + 1)
+                obs_points = base_cfg.observation_points
+                obs_idx = 0
+                next_milestone = obs_points[0] if obs_points else None
+                processed = 0
+                total_sum_acc = 0
+                total_evens_acc = 0
 
-            for _batch_idx, batch_draws in sampler.iter_batches(
-                num_simulations=base_cfg.num_simulations,
-                batch_size=base_cfg.batch_size,
-            ):
-                batch_len = len(batch_draws)
-                cursor = 0
-                while cursor < batch_len:
-                    if next_milestone is not None:
-                        until_milestone = next_milestone - processed
-                        take = batch_len - cursor
-                        if until_milestone < take:
-                            take = until_milestone
-                    else:
-                        take = batch_len - cursor
+                for _batch_idx, batch_draws in sampler.iter_batches(
+                    num_simulations=base_cfg.num_simulations,
+                    batch_size=base_cfg.batch_size,
+                ):
+                    batch_len = len(batch_draws)
+                    cursor = 0
+                    while cursor < batch_len:
+                        if next_milestone is not None:
+                            until_milestone = next_milestone - processed
+                            take = batch_len - cursor
+                            if until_milestone < take:
+                                take = until_milestone
+                        else:
+                            take = batch_len - cursor
 
-                    sub_end = cursor + take
-                    sub_draws = batch_draws[cursor:sub_end]
+                        sub_end = cursor + take
+                        sub_draws = batch_draws[cursor:sub_end]
 
-                    for draw in sub_draws:
-                        d_sum = 0
-                        evens = 0
-                        for x in draw:
-                            number_counts[x] += 1
-                            d_sum += x
-                            if (x & 1) == 0:
-                                evens += 1
-                        total_sum_acc += d_sum
-                        total_evens_acc += evens
-
-                    for c_idx in range(num_configs):
-                        c_start = time.perf_counter()
-                        b_lookup = bet_lookups[c_idx]
-                        h_counts = hit_counts_list[c_idx]
                         for draw in sub_draws:
-                            hits = 0
+                            d_sum = 0
+                            evens = 0
                             for x in draw:
-                                if b_lookup[x]:
-                                    hits += 1
-                            h_counts[hits] += 1
-                        config_exec_times[c_idx] += time.perf_counter() - c_start
+                                number_counts[x] += 1
+                                d_sum += x
+                                if (x & 1) == 0:
+                                    evens += 1
+                            total_sum_acc += d_sum
+                            total_evens_acc += evens
 
-                    processed += take
-                    cursor = sub_end
-
-                    if next_milestone is not None and processed == next_milestone:
                         for c_idx in range(num_configs):
                             c_start = time.perf_counter()
-                            trackers[c_idx].record_checkpoint(
-                                simulations_completed=processed,
-                                number_counts=number_counts,
-                                total_sum_acc=total_sum_acc,
-                                total_evens_acc=total_evens_acc,
-                                hit_counts=hit_counts_list[c_idx],
-                            )
+                            b_lookup = bet_lookups[c_idx]
+                            h_counts = hit_counts_list[c_idx]
+                            for draw in sub_draws:
+                                hits = 0
+                                for x in draw:
+                                    if b_lookup[x]:
+                                        hits += 1
+                                h_counts[hits] += 1
                             config_exec_times[c_idx] += time.perf_counter() - c_start
-                        obs_idx += 1
-                        next_milestone = obs_points[obs_idx] if obs_idx < len(obs_points) else None
+
+                        processed += take
+                        cursor = sub_end
+
+                        if next_milestone is not None and processed == next_milestone:
+                            for c_idx in range(num_configs):
+                                c_start = time.perf_counter()
+                                trackers[c_idx].record_checkpoint(
+                                    simulations_completed=processed,
+                                    number_counts=number_counts,
+                                    total_sum_acc=total_sum_acc,
+                                    total_evens_acc=total_evens_acc,
+                                    hit_counts=hit_counts_list[c_idx],
+                                )
+                                config_exec_times[c_idx] += time.perf_counter() - c_start
+                            obs_idx += 1
+                            next_milestone = obs_points[obs_idx] if obs_idx < len(obs_points) else None
+
+                if track_memory:
+                    peak_traced_memory_bytes = tracemalloc.get_traced_memory()[1]
+            finally:
+                if tracemalloc_started_here:
+                    tracemalloc.stop()
+
+            memory_scope = (
+                "disabled"
+                if not track_memory
+                else (
+                    "shared_draw_stream_existing_tracemalloc_session"
+                    if external_tracemalloc_active
+                    else "shared_draw_stream_isolated_tracemalloc"
+                )
+            )
 
             for idx, g_spec in enumerate(parsed_configs):
                 c_start = time.perf_counter()
@@ -717,6 +757,9 @@ class MonteCarloEngine:
             rng_algorithm=env_info["rng_algorithm"],
             rng_generator_id=env_info["rng_generator_id"],
             execution_time_seconds=elapsed,
+            track_memory_enabled=track_memory,
+            peak_traced_memory_bytes=peak_traced_memory_bytes,
+            memory_tracking_scope=memory_scope,
             configurations=entries,
             reproducibility_notice=REPRODUCIBILITY_NOTICE,
             independence_axiom_notice=INDEPENDENCE_AXIOM_STATEMENT,

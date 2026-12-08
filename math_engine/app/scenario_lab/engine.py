@@ -191,8 +191,11 @@ class ScenarioLab:
             "has_explicit_bets": len(explicit_bets_only) > 0,
             "explicit_bets_count": len(explicit_bets_only),
             "all_configurations_have_explicit_bets": len(explicit_bets_only) == len(mc_comparison.configurations),
+            "is_portfolio_overlap_determined": coverage_analysis["is_aggregate_coverage_determined"],
             "pairwise_subset_intersections": coverage_analysis["pairwise_subset_intersections"],
             "ensemble_redundancy": {
+                "is_determined": coverage_analysis["ensemble_coverage"]["is_determined"],
+                "undetermined_reason": coverage_analysis["ensemble_coverage"]["undetermined_reason"],
                 "nominal_equivalent_simple_combinations": coverage_analysis["ensemble_coverage"][
                     "nominal_equivalent_simple_combinations"
                 ],
@@ -208,8 +211,8 @@ class ScenarioLab:
             "note": (
                 "Análise exata de interseções sobre todas as apostas explícitas informadas."
                 if len(explicit_bets_only) == len(mc_comparison.configurations)
-                else "Para configurações informadas apenas por quantidade de dezenas (sem aposta explícita), "
-                     "a comparação de acertos utiliza simetria combinatória e não representa sobreposição de jogos reais."
+                else "Pelo menos uma configuração utilizou apenas quantidade de dezenas (representante canônico "
+                     "simétrico [1..k]). A redundância conjunta e a sobreposição da carteira não estão determinadas."
             ),
             "equiprobability_notice": EQUIPROBABILITY_STATEMENT,
         }
@@ -296,6 +299,34 @@ class ScenarioLab:
             per_config_costs=per_config_costs,
         )
 
+        tariff_ref_for_sig = (
+            ref_dt.isoformat()
+            if reference_date is not None
+            else f"auto_utc_date:{ref_dt.date().isoformat()}"
+        )
+        applied_tariff_for_sig = (
+            {
+                "version_number": active_tariff.version_number,
+                "simple_bet_price_cents": active_tariff.simple_bet_price_cents,
+                "valid_from": active_tariff.valid_from,
+                "valid_to": active_tariff.valid_to,
+                "official_source": active_tariff.official_source,
+                "is_verified": active_tariff.is_verified,
+            }
+            if active_tariff is not None
+            else None
+        )
+        per_config_costs_for_sig = [
+            {
+                "name": row["name"],
+                "cost_available": row["cost_available"],
+                "tariff_version_number": row["tariff_version_number"],
+                "simple_bet_price_cents": row["simple_bet_price_cents"],
+                "total_cost_cents": row["total_cost_cents"],
+            }
+            for row in per_config_costs
+        ]
+
         sig_payload = {
             "scenario_lab_version": self.version,
             "engine_version": mc_comparison.engine_version,
@@ -305,8 +336,13 @@ class ScenarioLab:
             "rng_generator_id": mc_comparison.rng_generator_id,
             "lottery_code": spec.code,
             "num_simulations": mc_comparison.num_simulations,
+            "batch_size": mc_comparison.batch_size,
             "base_seed": mc_comparison.seed,
             "comparison_methodology": mc_comparison.comparison_methodology,
+            "tariff_reference_date": tariff_ref_for_sig,
+            "cost_available": cost_analysis["cost_available"],
+            "applied_tariff": applied_tariff_for_sig,
+            "per_configuration_costs": per_config_costs_for_sig,
             "config_signatures": [item["reproducibility_signature"] for item in individual_results],
         }
         report_signature = hashlib.sha256(
@@ -348,6 +384,9 @@ class ScenarioLab:
             rng_generator_id=mc_comparison.rng_generator_id,
             executed_at_utc=mc_comparison.executed_at_utc,
             execution_time_seconds=total_elapsed,
+            track_memory_enabled=mc_comparison.track_memory_enabled,
+            peak_traced_memory_bytes=mc_comparison.peak_traced_memory_bytes,
+            memory_tracking_scope=mc_comparison.memory_tracking_scope,
             reproducibility_signature=report_signature,
             individual_results=individual_results,
             coverage_analysis=coverage_analysis,

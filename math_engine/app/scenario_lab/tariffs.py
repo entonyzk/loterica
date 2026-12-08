@@ -8,6 +8,22 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Sequence
 
 
+def _require_strict_bool(value: Any, field_name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(
+            f"{field_name} deve ser estritamente booleano (True ou False); recebido {type(value).__name__} ({value!r})."
+        )
+    return value
+
+
+def _require_optional_non_negative_int(value: Any, field_name: str) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} deve ser inteiro >= 0 ou None; recebido {value!r}.")
+    return value
+
+
 @dataclass(frozen=True)
 class VerifiedTariffRecord:
     """Registro de versão tarifária alinhado ao esquema `lottery_tariff_versions`."""
@@ -22,8 +38,31 @@ class VerifiedTariffRecord:
     is_verified: bool
     notes: str = ""
 
+    def __post_init__(self) -> None:
+        _validate_tariff_record_instance(self)
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+def _validate_tariff_record_instance(record: VerifiedTariffRecord) -> VerifiedTariffRecord:
+    if not isinstance(record.lottery_code, str) or not record.lottery_code.strip():
+        raise ValueError("lottery_code no registro tarifário deve ser string não vazia.")
+    if isinstance(record.version_number, bool) or not isinstance(record.version_number, int) or record.version_number < 1:
+        raise ValueError("version_number no registro tarifário deve ser inteiro >= 1.")
+    _require_optional_non_negative_int(record.simple_bet_price_cents, "simple_bet_price_cents")
+    _require_strict_bool(record.is_verified, "is_verified")
+    if not isinstance(record.valid_from, str) or not record.valid_from.strip():
+        raise ValueError("valid_from no registro tarifário deve ser string ISO-8601 válida.")
+    if record.valid_to is not None and not isinstance(record.valid_to, str):
+        raise ValueError("valid_to no registro tarifário deve ser string ISO-8601 ou None.")
+    if not isinstance(record.official_source, str):
+        raise ValueError("official_source no registro tarifário deve ser string.")
+    if record.source_url is not None and not isinstance(record.source_url, str):
+        raise ValueError("source_url no registro tarifário deve ser string ou None.")
+    if not isinstance(record.notes, str):
+        raise ValueError("notes no registro tarifário deve ser string.")
+    return record
 
 
 # Espelho exclusivamente das tarifas oficiais verificadas cadastradas em `src/db/seed-catalog.ts`
@@ -149,22 +188,54 @@ def format_brl_from_cents(cents: int) -> str:
 
 def _coerce_tariff_record(raw: VerifiedTariffRecord | Dict[str, Any]) -> VerifiedTariffRecord:
     if isinstance(raw, VerifiedTariffRecord):
-        return raw
+        return _validate_tariff_record_instance(raw)
     if not isinstance(raw, dict):
         raise ValueError("Registro tarifário deve ser VerifiedTariffRecord ou dict.")
-    price = raw.get("simple_bet_price_cents")
-    if price is not None and (isinstance(price, bool) or not isinstance(price, int) or price < 0):
-        raise ValueError("simple_bet_price_cents deve ser inteiro >= 0 ou None.")
+
+    if "is_verified" not in raw:
+        raise ValueError("Campo obrigatório 'is_verified' ausente no registro tarifário.")
+    is_verified = _require_strict_bool(raw["is_verified"], "is_verified")
+
+    if "lottery_code" not in raw or not isinstance(raw["lottery_code"], str) or not raw["lottery_code"].strip():
+        raise ValueError("Campo obrigatório 'lottery_code' inválido ou ausente no registro tarifário.")
+
+    if "version_number" not in raw:
+        raise ValueError("Campo obrigatório 'version_number' ausente no registro tarifário.")
+    raw_version = raw["version_number"]
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 1:
+        raise ValueError("version_number deve ser inteiro >= 1.")
+
+    if "valid_from" not in raw or not isinstance(raw["valid_from"], str) or not raw["valid_from"].strip():
+        raise ValueError("Campo obrigatório 'valid_from' inválido ou ausente no registro tarifário.")
+
+    price = _require_optional_non_negative_int(raw.get("simple_bet_price_cents"), "simple_bet_price_cents")
+
+    raw_valid_to = raw.get("valid_to")
+    if raw_valid_to is not None and not isinstance(raw_valid_to, str):
+        raise ValueError("valid_to deve ser string ISO-8601 ou None.")
+
+    raw_source = raw.get("official_source", "")
+    if not isinstance(raw_source, str):
+        raise ValueError("official_source deve ser string.")
+
+    raw_url = raw.get("source_url")
+    if raw_url is not None and not isinstance(raw_url, str):
+        raise ValueError("source_url deve ser string ou None.")
+
+    raw_notes = raw.get("notes", "")
+    if not isinstance(raw_notes, str):
+        raise ValueError("notes deve ser string.")
+
     return VerifiedTariffRecord(
-        lottery_code=str(raw.get("lottery_code", "")).strip().lower(),
-        version_number=int(raw.get("version_number", 1)),
+        lottery_code=raw["lottery_code"].strip().lower(),
+        version_number=raw_version,
         simple_bet_price_cents=price,
-        valid_from=str(raw.get("valid_from", "")),
-        valid_to=str(raw["valid_to"]) if raw.get("valid_to") is not None else None,
-        official_source=str(raw.get("official_source", "")),
-        source_url=str(raw["source_url"]) if raw.get("source_url") is not None else None,
-        is_verified=bool(raw.get("is_verified", False)),
-        notes=str(raw.get("notes", "")),
+        valid_from=raw["valid_from"],
+        valid_to=raw_valid_to,
+        official_source=raw_source,
+        source_url=raw_url,
+        is_verified=is_verified,
+        notes=raw_notes,
     )
 
 
@@ -177,7 +248,8 @@ def resolve_active_verified_tariff(
     """
     Seleciona deterministicamente a tarifa verificada e vigente em `reference_date`
     usando intervalo semiaberto `[valid_from, valid_to)`.
-    Nunca seleciona tarifas não verificadas, expiradas, futuras ou sem preço válido.
+    Valida estritamente cada registro; nunca converte strings/inteiros em booleano e nunca seleciona
+    tarifas não verificadas, expiradas, futuras ou sem preço válido.
     """
     ref_dt = parse_utc_datetime(reference_date) if reference_date is not None else datetime.now(timezone.utc)
     normalized_code = lottery_code.strip().lower()
@@ -185,13 +257,13 @@ def resolve_active_verified_tariff(
     if tariff_records is not None:
         candidates = [_coerce_tariff_record(r) for r in tariff_records]
     else:
-        candidates = list(REGISTERED_TARIFF_CATALOG.get(normalized_code, ()))
+        candidates = [_validate_tariff_record_instance(r) for r in REGISTERED_TARIFF_CATALOG.get(normalized_code, ())]
 
     effective: List[tuple[datetime, int, VerifiedTariffRecord]] = []
     for item in candidates:
         if item.lottery_code != normalized_code:
             continue
-        if not item.is_verified or item.simple_bet_price_cents is None or item.simple_bet_price_cents <= 0:
+        if item.is_verified is not True or item.simple_bet_price_cents is None or item.simple_bet_price_cents <= 0:
             continue
         from_dt = parse_utc_datetime(item.valid_from)
         if from_dt > ref_dt:
@@ -218,7 +290,15 @@ def build_configuration_cost_analysis(
     explicit_bet_cost_cents: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Calcula o custo exato de uma configuração sem nunca inventar preços na ausência de tarifa verificada."""
-    if active_tariff is not None and active_tariff.is_verified and active_tariff.simple_bet_price_cents is not None:
+    if active_tariff is not None:
+        _validate_tariff_record_instance(active_tariff)
+
+    if (
+        active_tariff is not None
+        and active_tariff.is_verified is True
+        and active_tariff.simple_bet_price_cents is not None
+        and active_tariff.simple_bet_price_cents > 0
+    ):
         unit_simple_cents = active_tariff.simple_bet_price_cents
         total_cents = equivalent_simple_combinations * unit_simple_cents
         cost_per_simple = total_cents / equivalent_simple_combinations if equivalent_simple_combinations > 0 else None

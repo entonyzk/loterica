@@ -29,6 +29,9 @@ class ScenarioComparisonReport:
     rng_generator_id: str
     executed_at_utc: str
     execution_time_seconds: float
+    track_memory_enabled: bool
+    peak_traced_memory_bytes: int
+    memory_tracking_scope: str
     reproducibility_signature: str
     individual_results: List[Dict[str, Any]]
     coverage_analysis: Dict[str, Any]

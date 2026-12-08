@@ -166,8 +166,11 @@ def analyze_multi_configuration_coverage_and_overlap(
     config_entries: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
-    Calcula cobertura individual, cobertura conjunta exata, interseções de combinações simples,
-    sobreposição e redundância entre 1..10 configurações sem materializar o espaço combinatório.
+    Calcula cobertura combinatória individual exata C(k, s) para cada configuração e,
+    SOMENTE quando todas as configurações possuem apostas explícitas (`explicit_reference_bet`),
+    calcula cobertura conjunta real, interseções e redundância via inclusão-exclusão sem materialização.
+    Se houver qualquer representante canônico (`chosen_count` sem dezenas explícitas),
+    a cobertura agregada e a redundância real são marcadas explicitamente como não determinadas.
     """
     universe_size = int(spec.universe_size)  # type: ignore[arg-type]
     drawn_count = int(spec.drawn_count)  # type: ignore[arg-type]
@@ -199,57 +202,56 @@ def analyze_multi_configuration_coverage_and_overlap(
         names.append(name)
         bets.append(bet_tuple)
 
+    all_explicit = len(modes) > 0 and all(m == "explicit_reference_bet" for m in modes)
+    canonical_names = [names[idx] for idx, m in enumerate(modes) if m != "explicit_reference_bet"]
     nominal_simple_sum = sum(int(item["equivalent_simple_combinations"]) for item in per_config)
-    union_covered = _exact_union_drawn_subsets_via_inclusion_exclusion(masks, drawn_count)
-    redundant_simple = nominal_simple_sum - union_covered
 
-    union_frac = Fraction(union_covered, total_draw_space)
-    redundancy_frac = Fraction(redundant_simple, nominal_simple_sum) if nominal_simple_sum > 0 else Fraction(0, 1)
+    if all_explicit:
+        union_covered = _exact_union_drawn_subsets_via_inclusion_exclusion(masks, drawn_count)
+        redundant_simple = nominal_simple_sum - union_covered
+        union_frac = Fraction(union_covered, total_draw_space)
+        redundancy_frac = (
+            Fraction(redundant_simple, nominal_simple_sum) if nominal_simple_sum > 0 else Fraction(0, 1)
+        )
 
-    # Subconjuntos exclusivos cobertos somente por cada configuração i:
-    # |S(B_i) \ ⋃_{j != i} S(B_j)| = |⋃ S| - |⋃_{j != i} S(B_j)|
-    for idx, item in enumerate(per_config):
-        other_masks = [masks[j] for j in range(len(masks)) if j != idx]
-        union_without_i = _exact_union_drawn_subsets_via_inclusion_exclusion(other_masks, drawn_count)
-        exclusive_i = union_covered - union_without_i
-        item["exclusive_drawn_subsets_count"] = exclusive_i
-        item["shared_with_other_configs_subsets_count"] = int(item["equivalent_simple_combinations"]) - exclusive_i
-
-    pairwise_drawn_intersections: List[Dict[str, Any]] = []
-    for i in range(len(masks)):
-        for j in range(i + 1, len(masks)):
-            shared_nums_mask = masks[i] & masks[j]
-            shared_nums_count = shared_nums_mask.bit_count()
-            shared_drawn_subsets = comb(shared_nums_count, drawn_count) if shared_nums_count >= drawn_count else 0
-            union_nums_count = (masks[i] | masks[j]).bit_count()
-            min_len = min(len(bets[i]), len(bets[j]))
-            pairwise_drawn_intersections.append(
-                {
-                    "first_name": names[i],
-                    "second_name": names[j],
-                    "shared_numbers_count": shared_nums_count,
-                    "shared_drawn_subsets_count": shared_drawn_subsets,
-                    "jaccard_number_similarity": (shared_nums_count / union_nums_count) if union_nums_count > 0 else 0.0,
-                    "overlap_coefficient": (shared_nums_count / min_len) if min_len > 0 else 0.0,
-                }
+        # Subconjuntos exclusivos cobertos somente por cada configuração i:
+        # |S(B_i) \ ⋃_{j != i} S(B_j)| = |⋃ S| - |⋃_{j != i} S(B_j)|
+        for idx, item in enumerate(per_config):
+            other_masks = [masks[j] for j in range(len(masks)) if j != idx]
+            union_without_i = _exact_union_drawn_subsets_via_inclusion_exclusion(other_masks, drawn_count)
+            exclusive_i = union_covered - union_without_i
+            item["exclusive_drawn_subsets_count"] = exclusive_i
+            item["shared_with_other_configs_subsets_count"] = (
+                int(item["equivalent_simple_combinations"]) - exclusive_i
             )
 
-    has_canonical_only = any(m != "explicit_reference_bet" for m in modes)
-    canonical_warning = (
-        "Pelo menos uma configuração não informou dezenas explícitas e utilizou representante canônico simétrico [1..k]. "
-        "As métricas individuais de cobertura combinatória (C(k, s)) são exatas para qualquer subconjunto de tamanho k, "
-        "enquanto a interseção/redundância entre configurações depende da escolha concreta das dezenas."
-        if has_canonical_only
-        else None
-    )
+        pairwise_drawn_intersections: List[Dict[str, Any]] = []
+        for i in range(len(masks)):
+            for j in range(i + 1, len(masks)):
+                shared_nums_mask = masks[i] & masks[j]
+                shared_nums_count = shared_nums_mask.bit_count()
+                shared_drawn_subsets = (
+                    comb(shared_nums_count, drawn_count) if shared_nums_count >= drawn_count else 0
+                )
+                union_nums_count = (masks[i] | masks[j]).bit_count()
+                min_len = min(len(bets[i]), len(bets[j]))
+                pairwise_drawn_intersections.append(
+                    {
+                        "first_name": names[i],
+                        "second_name": names[j],
+                        "shared_numbers_count": shared_nums_count,
+                        "shared_drawn_subsets_count": shared_drawn_subsets,
+                        "jaccard_number_similarity": (
+                            (shared_nums_count / union_nums_count) if union_nums_count > 0 else 0.0
+                        ),
+                        "overlap_coefficient": (shared_nums_count / min_len) if min_len > 0 else 0.0,
+                    }
+                )
 
-    return {
-        "lottery_code": spec.code,
-        "drawn_subset_size": drawn_count,
-        "total_draw_space_combinations": str(total_draw_space),
-        "configurations_count": len(per_config),
-        "per_configuration": per_config,
-        "ensemble_coverage": {
+        ensemble_coverage: Dict[str, Any] = {
+            "is_determined": True,
+            "determination_status": "exact_explicit_portfolio",
+            "undetermined_reason": None,
             "nominal_equivalent_simple_combinations": nominal_simple_sum,
             "distinct_covered_drawn_subsets_count": union_covered,
             "redundant_drawn_subsets_count": redundant_simple,
@@ -260,7 +262,47 @@ def analyze_multi_configuration_coverage_and_overlap(
             "ensemble_space_coverage_percentage": _frac_pct(union_frac),
             "computation_method": "exact_bitmask_inclusion_exclusion_without_materialization",
             "guarantees_win": False,
-        },
+        }
+        canonical_warning: Optional[str] = None
+    else:
+        for item in per_config:
+            item["exclusive_drawn_subsets_count"] = None
+            item["shared_with_other_configs_subsets_count"] = None
+
+        pairwise_drawn_intersections = []
+        undetermined_msg = (
+            "Cobertura agregada, redundância e interseções reais da carteira não estão determinadas porque as "
+            f"configurações {canonical_names} informaram apenas quantidade de dezenas (representante canônico "
+            "simétrico [1..k] usado exclusivamente para métricas individuais na simulação). "
+            "Informe dezenas explícitas em todas as configurações para calcular cobertura conjunta real."
+        )
+        ensemble_coverage = {
+            "is_determined": False,
+            "determination_status": "undetermined_canonical_configurations_present",
+            "undetermined_reason": undetermined_msg,
+            "canonical_configurations": canonical_names,
+            "nominal_equivalent_simple_combinations": nominal_simple_sum,
+            "distinct_covered_drawn_subsets_count": None,
+            "redundant_drawn_subsets_count": None,
+            "redundancy_percentage": None,
+            "ensemble_space_coverage_fraction": None,
+            "ensemble_space_coverage_exact_numerator": None,
+            "ensemble_space_coverage_exact_denominator": None,
+            "ensemble_space_coverage_percentage": None,
+            "computation_method": "not_computed_requires_explicit_bets_for_all_configurations",
+            "guarantees_win": False,
+        }
+        canonical_warning = undetermined_msg
+
+    return {
+        "lottery_code": spec.code,
+        "drawn_subset_size": drawn_count,
+        "total_draw_space_combinations": str(total_draw_space),
+        "configurations_count": len(per_config),
+        "is_aggregate_coverage_determined": all_explicit,
+        "canonical_configurations": canonical_names,
+        "per_configuration": per_config,
+        "ensemble_coverage": ensemble_coverage,
         "pairwise_subset_intersections": pairwise_drawn_intersections,
         "canonical_symmetry_notice": canonical_warning,
         "coverage_vs_guarantee_notice": COVERAGE_VS_GUARANTEE_STATEMENT,

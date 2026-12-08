@@ -160,6 +160,9 @@ class ConfigurationComparisonResult:
     rng_algorithm: str
     rng_generator_id: str
     execution_time_seconds: float
+    track_memory_enabled: bool
+    peak_traced_memory_bytes: int
+    memory_tracking_scope: str
     configurations: List[Dict[str, Any]]
     reproducibility_notice: str
     independence_axiom_notice: str

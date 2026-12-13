@@ -59,6 +59,12 @@ export function getMathEngineTimeoutMs(): number {
   return Math.min(Math.floor(raw), 60000);
 }
 
+export function getMathEngineSimulationTimeoutMs(): number {
+  const raw = Number(process.env.MATH_ENGINE_SIMULATION_TIMEOUT_MS ?? 30000);
+  if (!Number.isFinite(raw) || raw < 100) return 30000;
+  return Math.min(Math.floor(raw), 60000);
+}
+
 export function getMathEngineArchitectureStatus(): MathEngineStatus {
   const configuredUrl = process.env.MATH_ENGINE_URL?.trim() || null;
   return {

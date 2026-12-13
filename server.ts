@@ -20,6 +20,10 @@ import {
   getMathEngineArchitectureStatus,
 } from './server/modules/math-bridge/client.ts';
 import { mathRouter } from './server/modules/math-bridge/router.ts';
+import {
+  scenariosRouter,
+  simulationsRouter,
+} from './server/modules/math-bridge/simulations-router.ts';
 import { statisticsRouter } from './server/modules/statistics/router.ts';
 import { usersRouter } from './server/modules/users/router.ts';
 import { buildOpenApiSpec } from './server/openapi.ts';
@@ -130,6 +134,10 @@ export function createApp() {
       'Motor unificado de simulações e backtesting planejado para a Etapa 5.'
     )
   );
+
+  // --- Rotas da Etapa 5.3 Fase 2: Monte Carlo e Laboratório de Cenários ---
+  app.use('/api/simulations', simulationsRouter);
+  app.use('/api/scenarios', scenariosRouter);
 
   // 404 para rotas /api desconhecidas
   app.use('/api', (_req, res) => {

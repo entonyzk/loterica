@@ -1,5 +1,6 @@
 import type { CorsOptions, CorsOptionsDelegate } from 'cors';
 import type { Request } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import type { HelmetOptions } from 'helmet';
 
 export class CorsForbiddenError extends Error {
@@ -107,3 +108,47 @@ export function buildHelmetOptions(isProd: boolean): HelmetOptions {
     },
   };
 }
+
+function resolveUserOrIpRateLimitKey(req: Request): string {
+  const authReq = req as Request & { dbUser?: { uid?: string } };
+  if (authReq.dbUser?.uid) {
+    return `uid:${authReq.dbUser.uid}`;
+  }
+  return ipKeyGenerator(req.ip ?? '127.0.0.1');
+}
+
+export function buildSimulationRateLimiter() {
+  return rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 12,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    keyGenerator: resolveUserOrIpRateLimitKey,
+    message: {
+      error: 'RATE_LIMIT_EXCEEDED',
+      message: 'Limite de simulações por usuário atingido (12 a cada 5 minutos). Aguarde antes de tentar novamente.',
+    },
+  });
+}
+
+export function buildHeavySimulationRateLimiter() {
+  return rateLimit({
+    windowMs: 2 * 60 * 1000,
+    max: 3,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    keyGenerator: resolveUserOrIpRateLimitKey,
+    skip: (req: Request) => {
+      const n = Number(
+        (req.body as { numSimulations?: unknown } | undefined)?.numSimulations ?? 0
+      );
+      return !Number.isFinite(n) || n <= 100_000;
+    },
+    message: {
+      error: 'RATE_LIMIT_EXCEEDED',
+      message:
+        'Limite de simulações intensivas (> 100.000 sorteios) atingido: máximo de 3 execuções a cada 2 minutos por usuário.',
+    },
+  });
+}
+

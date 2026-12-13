@@ -383,3 +383,590 @@ class StatisticsComparePeriodsRequest(BaseModel):
         if self.drawn_count > universe_size:
             raise ValueError("drawn_count não pode exceder o tamanho do universo.")
         return self
+
+
+# --- Contratos da Etapa 5.3: Monte Carlo e Laboratório de Cenários ---
+
+from datetime import datetime, timezone  # noqa: E402
+import re  # noqa: E402
+from typing import Union  # noqa: E402
+from pydantic import StrictFloat, field_validator  # noqa: E402
+
+from ..monte_carlo.validation import (  # noqa: E402
+    ALLOWED_CONFIDENCE_LEVELS,
+    MAX_BATCH_SIZE,
+    MAX_SEED_VALUE,
+    MAX_SIMULATIONS,
+    MIN_SIMULATIONS,
+)
+from ..scenario_lab.engine import MAX_SCENARIO_CONFIGURATIONS  # noqa: E402
+from ..scenario_lab.tariffs import parse_utc_datetime  # noqa: E402
+
+MAX_HTTP_OBSERVATION_POINTS = 12
+DECIMAL_SEED_REGEX = re.compile(r"^(0|[1-9][0-9]{0,18})$")
+SHA256_HEX_REGEX = re.compile(r"^[a-f0-9]{64}$")
+ISO_8601_DATE_OR_DATETIME_REGEX = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?$"
+)
+
+
+def parse_decimal_seed_to_int(value: Optional[str]) -> Optional[int]:
+    """Valida string decimal não negativa de seed HTTP e converte para inteiro Python (0..2^63-1)."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not DECIMAL_SEED_REGEX.fullmatch(value):
+        raise ValueError(
+            "seed deve ser uma string decimal inteira não negativa sem zeros à esquerda."
+        )
+    parsed = int(value)
+    if parsed < 0 or parsed > MAX_SEED_VALUE:
+        raise ValueError(f"seed deve estar entre 0 e {MAX_SEED_VALUE}.")
+    return parsed
+
+
+def _normalize_iso8601_utc(value: str, field_name: str) -> str:
+    if not ISO_8601_DATE_OR_DATETIME_REGEX.fullmatch(value):
+        raise ValueError(f"{field_name} deve estar em formato ISO 8601 válido.")
+
+    try:
+        dt: datetime = parse_utc_datetime(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"{field_name} contém data/hora ISO 8601 inválida: {exc}"
+        ) from exc
+
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+
+    return dt.isoformat()
+
+
+def _validate_unique_configuration_names(
+    configurations: List[Any],
+) -> None:
+    seen = set()
+    for cfg in configurations:
+        norm = cfg.name.strip().lower()
+        if norm in seen:
+            raise ValueError(f"Nome de configuração duplicado: '{cfg.name}'.")
+        seen.add(norm)
+
+
+def _validate_observation_points_list(
+    points: Optional[List[int]],
+    num_simulations: int,
+) -> None:
+    if points is None:
+        return
+    if len(points) > MAX_HTTP_OBSERVATION_POINTS:
+        raise ValueError(
+            f"observation_points aceita no máximo {MAX_HTTP_OBSERVATION_POINTS} pontos."
+        )
+    for pt in points:
+        if pt < 1 or pt > num_simulations:
+            raise ValueError(
+                f"Ponto de observação {pt} deve estar entre 1 e num_simulations ({num_simulations})."
+            )
+
+
+class HttpErrorDetail(BaseModel):
+    detail: StrictStr
+
+
+class MonteCarloGameConfigurationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr = Field(..., min_length=1, max_length=100)
+    chosen_count: Optional[StrictInt] = Field(default=None, ge=1, le=1000)
+    reference_bet: Optional[List[StrictInt]] = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "MonteCarloGameConfigurationInput":
+        cleaned_name = self.name.strip()
+        if not cleaned_name:
+            raise ValueError("name não pode ser vazio.")
+        self.name = cleaned_name
+        if self.chosen_count is None and self.reference_bet is None:
+            raise ValueError("Informe chosen_count e/ou reference_bet na configuração.")
+        if (
+            self.chosen_count is not None
+            and self.reference_bet is not None
+            and self.chosen_count != len(self.reference_bet)
+        ):
+            raise ValueError(
+                f"chosen_count ({self.chosen_count}) diverge do tamanho de reference_bet ({len(self.reference_bet)})."
+            )
+        return self
+
+
+class ScenarioConfigurationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr = Field(..., min_length=1, max_length=100)
+    chosen_count: Optional[StrictInt] = Field(default=None, ge=1, le=1000)
+    reference_bet: Optional[List[StrictInt]] = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "ScenarioConfigurationInput":
+        cleaned_name = self.name.strip()
+        if not cleaned_name:
+            raise ValueError("name não pode ser vazio.")
+        self.name = cleaned_name
+        if self.chosen_count is None and self.reference_bet is None:
+            raise ValueError("Informe chosen_count e/ou reference_bet na configuração.")
+        if (
+            self.chosen_count is not None
+            and self.reference_bet is not None
+            and self.chosen_count != len(self.reference_bet)
+        ):
+            raise ValueError(
+                f"chosen_count ({self.chosen_count}) diverge do tamanho de reference_bet ({len(self.reference_bet)})."
+            )
+        return self
+
+
+class VerifiedTariffRecordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: StrictStr = Field(..., min_length=2, max_length=64)
+    version_number: StrictInt = Field(..., ge=1)
+    simple_bet_price_cents: Optional[StrictInt] = Field(default=None, ge=0)
+    valid_from: StrictStr = Field(..., min_length=10, max_length=64)
+    valid_to: Optional[StrictStr] = Field(default=None, min_length=10, max_length=64)
+    official_source: StrictStr = Field(..., min_length=1, max_length=500)
+    source_url: Optional[StrictStr] = Field(default=None, max_length=1000)
+    is_verified: StrictBool
+    notes: StrictStr = Field(default="", max_length=1000)
+
+    @field_validator("lottery_code")
+    @classmethod
+    def validate_lottery_code(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if len(cleaned) < 2:
+            raise ValueError("lottery_code no registro tarifário deve conter ao menos 2 caracteres.")
+        return cleaned
+
+    @field_validator("valid_from")
+    @classmethod
+    def validate_valid_from(cls, v: str) -> str:
+        return _normalize_iso8601_utc(v, "valid_from")
+
+    @field_validator("valid_to")
+    @classmethod
+    def validate_valid_to(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _normalize_iso8601_utc(v, "valid_to")
+
+    @model_validator(mode="after")
+    def validate_validity_window(self) -> "VerifiedTariffRecordInput":
+        if self.valid_to is not None:
+            from_dt = parse_utc_datetime(self.valid_from)
+            to_dt = parse_utc_datetime(self.valid_to)
+            if to_dt <= from_dt:
+                raise ValueError("valid_to deve ser estritamente posterior a valid_from.")
+        return self
+
+
+class MonteCarloSimulateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: StrictStr = Field(..., min_length=2, max_length=64)
+    num_simulations: StrictInt = Field(..., ge=MIN_SIMULATIONS, le=MAX_SIMULATIONS)
+    batch_size: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_BATCH_SIZE)
+    seed: Optional[StrictStr] = Field(default=None, min_length=1, max_length=19)
+    chosen_count: Optional[StrictInt] = Field(default=None, ge=1, le=1000)
+    reference_bet: Optional[List[StrictInt]] = Field(default=None, min_length=1, max_length=100)
+    consider_order: StrictBool = False
+    confidence_level: Union[StrictFloat, StrictInt] = 0.95
+    observation_points: Optional[List[StrictInt]] = Field(
+        default=None, min_length=1, max_length=MAX_HTTP_OBSERVATION_POINTS
+    )
+    track_memory: StrictBool = False
+
+    @field_validator("lottery_code")
+    @classmethod
+    def validate_lottery_code(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if len(cleaned) < 2:
+            raise ValueError("lottery_code deve conter ao menos 2 caracteres válidos.")
+        return cleaned
+
+    @field_validator("seed")
+    @classmethod
+    def validate_seed(cls, v: Optional[str]) -> Optional[str]:
+        parse_decimal_seed_to_int(v)
+        return v
+
+    @field_validator("confidence_level")
+    @classmethod
+    def validate_confidence(cls, v: Union[float, int]) -> float:
+        val = float(v)
+        if not any(abs(val - allowed) < 1e-9 for allowed in ALLOWED_CONFIDENCE_LEVELS):
+            raise ValueError(f"confidence_level deve ser um de {ALLOWED_CONFIDENCE_LEVELS}.")
+        return val
+
+    @model_validator(mode="after")
+    def validate_cross_fields(self) -> "MonteCarloSimulateRequest":
+        _validate_observation_points_list(self.observation_points, self.num_simulations)
+        if (
+            self.chosen_count is not None
+            and self.reference_bet is not None
+            and self.chosen_count != len(self.reference_bet)
+        ):
+            raise ValueError(
+                f"chosen_count ({self.chosen_count}) diverge do tamanho de reference_bet ({len(self.reference_bet)})."
+            )
+        return self
+
+
+class MonteCarloCompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: StrictStr = Field(..., min_length=2, max_length=64)
+    configurations: List[MonteCarloGameConfigurationInput] = Field(
+        ..., min_length=1, max_length=MAX_SCENARIO_CONFIGURATIONS
+    )
+    num_simulations: StrictInt = Field(..., ge=MIN_SIMULATIONS, le=MAX_SIMULATIONS)
+    batch_size: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_BATCH_SIZE)
+    seed: Optional[StrictStr] = Field(default=None, min_length=1, max_length=19)
+    confidence_level: Union[StrictFloat, StrictInt] = 0.95
+    observation_points: Optional[List[StrictInt]] = Field(
+        default=None, min_length=1, max_length=MAX_HTTP_OBSERVATION_POINTS
+    )
+    independent_streams: StrictBool = False
+    track_memory: StrictBool = False
+
+    @field_validator("lottery_code")
+    @classmethod
+    def validate_lottery_code(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if len(cleaned) < 2:
+            raise ValueError("lottery_code deve conter ao menos 2 caracteres válidos.")
+        return cleaned
+
+    @field_validator("seed")
+    @classmethod
+    def validate_seed(cls, v: Optional[str]) -> Optional[str]:
+        parse_decimal_seed_to_int(v)
+        return v
+
+    @field_validator("confidence_level")
+    @classmethod
+    def validate_confidence(cls, v: Union[float, int]) -> float:
+        val = float(v)
+        if not any(abs(val - allowed) < 1e-9 for allowed in ALLOWED_CONFIDENCE_LEVELS):
+            raise ValueError(f"confidence_level deve ser um de {ALLOWED_CONFIDENCE_LEVELS}.")
+        return val
+
+    @model_validator(mode="after")
+    def validate_cross_fields(self) -> "MonteCarloCompareRequest":
+        _validate_unique_configuration_names(self.configurations)
+        _validate_observation_points_list(self.observation_points, self.num_simulations)
+        return self
+
+
+class ScenarioCompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: StrictStr = Field(..., min_length=2, max_length=64)
+    configurations: List[ScenarioConfigurationInput] = Field(
+        ..., min_length=1, max_length=MAX_SCENARIO_CONFIGURATIONS
+    )
+    num_simulations: StrictInt = Field(..., ge=MIN_SIMULATIONS, le=MAX_SIMULATIONS)
+    batch_size: Optional[StrictInt] = Field(default=None, ge=1, le=MAX_BATCH_SIZE)
+    seed: Optional[StrictStr] = Field(default=None, min_length=1, max_length=19)
+    confidence_level: Union[StrictFloat, StrictInt] = 0.95
+    observation_points: Optional[List[StrictInt]] = Field(
+        default=None, min_length=1, max_length=MAX_HTTP_OBSERVATION_POINTS
+    )
+    independent_streams: StrictBool = False
+    reference_date: Optional[StrictStr] = Field(default=None, min_length=10, max_length=64)
+    tariff_records: List[VerifiedTariffRecordInput] = Field(..., max_length=100)
+    track_memory: StrictBool = False
+
+    @field_validator("lottery_code")
+    @classmethod
+    def validate_lottery_code(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if len(cleaned) < 2:
+            raise ValueError("lottery_code deve conter ao menos 2 caracteres válidos.")
+        return cleaned
+
+    @field_validator("seed")
+    @classmethod
+    def validate_seed(cls, v: Optional[str]) -> Optional[str]:
+        parse_decimal_seed_to_int(v)
+        return v
+
+    @field_validator("reference_date")
+    @classmethod
+    def validate_reference_date(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return _normalize_iso8601_utc(v, "reference_date")
+
+    @field_validator("confidence_level")
+    @classmethod
+    def validate_confidence(cls, v: Union[float, int]) -> float:
+        val = float(v)
+        if not any(abs(val - allowed) < 1e-9 for allowed in ALLOWED_CONFIDENCE_LEVELS):
+            raise ValueError(f"confidence_level deve ser um de {ALLOWED_CONFIDENCE_LEVELS}.")
+        return val
+
+    @model_validator(mode="after")
+    def validate_cross_fields(self) -> "ScenarioCompareRequest":
+        _validate_unique_configuration_names(self.configurations)
+        _validate_observation_points_list(self.observation_points, self.num_simulations)
+        return self
+
+
+def _serialize_decimal_seed(value: Any, field_name: str) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"{field_name} inválido na serialização HTTP.")
+    text = str(value)
+    parse_decimal_seed_to_int(text)
+    return text
+
+
+def _assert_sha256_hex(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not SHA256_HEX_REGEX.fullmatch(value):
+        raise ValueError(f"{field_name} deve ser hash SHA-256 hexadecimal de 64 caracteres.")
+    return value
+
+
+class MonteCarloSimulateMetadataResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    execution_id: StrictStr
+    lottery_code: StrictStr
+    num_simulations: StrictInt
+    batch_size: StrictInt
+    batches_executed: StrictInt
+    seed: StrictStr
+    seed_auto_generated: StrictBool
+    executed_at_utc: StrictStr
+    engine_version: StrictStr
+    python_version: StrictStr
+    python_implementation: StrictStr
+    rng_algorithm: StrictStr
+    rng_generator_id: StrictStr
+    config: Dict[str, Any]
+    mathematical_parameters: Dict[str, Any]
+    reproducibility_signature: StrictStr
+
+    @field_validator("seed")
+    @classmethod
+    def validate_seed_text(cls, v: str) -> str:
+        return _serialize_decimal_seed(v, "metadata.seed")
+
+    @field_validator("reproducibility_signature")
+    @classmethod
+    def validate_sig(cls, v: str) -> str:
+        return _assert_sha256_hex(v, "metadata.reproducibility_signature")
+
+
+class MonteCarloSimulateResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    execution_source: Literal["python_fastapi_engine"] = "python_fastapi_engine"
+    metadata: MonteCarloSimulateMetadataResponse
+    number_frequencies: List[Dict[str, Any]]
+    positional_frequencies: Optional[List[Dict[str, Any]]] = None
+    parity_distribution: List[Dict[str, Any]]
+    sum_statistics: Dict[str, Any]
+    even_count_statistics: Dict[str, Any]
+    hit_distribution: Optional[List[Dict[str, Any]]] = None
+    hit_statistics: Optional[Dict[str, Any]] = None
+    theoretical_comparison: Optional[Dict[str, Any]] = None
+    convergence_report: Dict[str, Any]
+
+
+class MonteCarloDerivedSeedResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    config_index: StrictInt
+    name: StrictStr
+    derived_seed: StrictStr
+    derivation_method: StrictStr
+    domain: StrictStr
+
+    @field_validator("derived_seed")
+    @classmethod
+    def validate_derived_seed(cls, v: str) -> str:
+        return _serialize_decimal_seed(v, "derived_seeds.derived_seed")
+
+
+class MonteCarloCompareEntryResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    configuration: Dict[str, Any]
+    execution_id: StrictStr
+    seed_used: StrictStr
+    seed_derivation_method: StrictStr
+    reproducibility_signature: StrictStr
+    hit_statistics: Dict[str, Any]
+    hit_distribution: List[Dict[str, Any]]
+    theoretical_comparison: Dict[str, Any]
+
+    @field_validator("seed_used")
+    @classmethod
+    def validate_seed_used(cls, v: str) -> str:
+        return _serialize_decimal_seed(v, "configurations.seed_used")
+
+    @field_validator("reproducibility_signature")
+    @classmethod
+    def validate_sig(cls, v: str) -> str:
+        return _assert_sha256_hex(v, "configurations.reproducibility_signature")
+
+
+class MonteCarloCompareResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    execution_source: Literal["python_fastapi_engine"] = "python_fastapi_engine"
+    comparison_id: StrictStr
+    lottery_code: StrictStr
+    num_simulations: StrictInt
+    batch_size: StrictInt
+    seed: StrictStr
+    same_draw_stream_for_comparison: StrictBool
+    comparison_methodology: StrictStr
+    seed_derivation_method: StrictStr
+    derived_seeds: List[MonteCarloDerivedSeedResponse]
+    executed_at_utc: StrictStr
+    engine_version: StrictStr
+    python_version: StrictStr
+    python_implementation: StrictStr
+    rng_algorithm: StrictStr
+    rng_generator_id: StrictStr
+    configurations: List[MonteCarloCompareEntryResponse]
+
+    @field_validator("seed")
+    @classmethod
+    def validate_seed_text(cls, v: str) -> str:
+        return _serialize_decimal_seed(v, "seed")
+
+
+class ScenarioIndividualResultResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: StrictStr
+    lottery_code: StrictStr
+    chosen_count: StrictInt
+    execution_id: StrictStr
+    seed_used: StrictStr
+    seed_derivation_method: StrictStr
+    reproducibility_signature: StrictStr
+    hit_statistics: Dict[str, Any]
+    hit_distribution: List[Dict[str, Any]]
+    theoretical_comparison: Dict[str, Any]
+    combinatorial_coverage: Dict[str, Any]
+    cost_analysis: Dict[str, Any]
+
+    @field_validator("seed_used")
+    @classmethod
+    def validate_seed_used(cls, v: str) -> str:
+        return _serialize_decimal_seed(v, "individual_results.seed_used")
+
+    @field_validator("reproducibility_signature")
+    @classmethod
+    def validate_sig(cls, v: str) -> str:
+        return _assert_sha256_hex(v, "individual_results.reproducibility_signature")
+
+
+class ScenarioCompareResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    execution_source: Literal["python_fastapi_engine"] = "python_fastapi_engine"
+    comparison_id: StrictStr
+    lottery_code: StrictStr
+    num_simulations: StrictInt
+    batch_size: StrictInt
+    base_seed: StrictStr
+    seed_auto_generated: StrictBool
+    derived_seeds: List[MonteCarloDerivedSeedResponse]
+    comparison_methodology: StrictStr
+    same_draw_stream_for_comparison: StrictBool
+    seed_derivation_method: StrictStr
+    engine_version: StrictStr
+    scenario_lab_version: StrictStr
+    python_version: StrictStr
+    python_implementation: StrictStr
+    rng_algorithm: StrictStr
+    rng_generator_id: StrictStr
+    executed_at_utc: StrictStr
+    reproducibility_signature: StrictStr
+    individual_results: List[ScenarioIndividualResultResponse]
+    coverage_analysis: Dict[str, Any]
+    overlap_analysis: Dict[str, Any]
+    cost_analysis: Dict[str, Any]
+    theoretical_and_simulated_comparison: List[Dict[str, Any]]
+    methodological_notices: Dict[str, StrictStr]
+
+    @field_validator("base_seed")
+    @classmethod
+    def validate_base_seed(cls, v: str) -> str:
+        return _serialize_decimal_seed(v, "base_seed")
+
+    @field_validator("reproducibility_signature")
+    @classmethod
+    def validate_sig(cls, v: str) -> str:
+        return _assert_sha256_hex(v, "reproducibility_signature")
+
+
+def serialize_monte_carlo_simulate_response(raw: Dict[str, Any]) -> MonteCarloSimulateResponse:
+    payload = dict(raw)
+    meta = dict(payload.get("metadata", {}))
+    meta["seed"] = _serialize_decimal_seed(meta.get("seed"), "metadata.seed")
+    cfg = dict(meta.get("config", {}))
+    if "seed" in cfg and cfg["seed"] is not None:
+        cfg["seed"] = _serialize_decimal_seed(cfg["seed"], "metadata.config.seed")
+    meta["config"] = cfg
+    payload["metadata"] = meta
+    payload["execution_source"] = "python_fastapi_engine"
+    return MonteCarloSimulateResponse(**payload)
+
+
+def serialize_monte_carlo_compare_response(raw: Dict[str, Any]) -> MonteCarloCompareResponse:
+    payload = dict(raw)
+    payload["seed"] = _serialize_decimal_seed(payload.get("seed"), "seed")
+    payload["derived_seeds"] = [
+        {
+            **item,
+            "derived_seed": _serialize_decimal_seed(item.get("derived_seed"), "derived_seed"),
+        }
+        for item in payload.get("derived_seeds", [])
+    ]
+    payload["configurations"] = [
+        {
+            **item,
+            "seed_used": _serialize_decimal_seed(item.get("seed_used"), "seed_used"),
+        }
+        for item in payload.get("configurations", [])
+    ]
+    payload["execution_source"] = "python_fastapi_engine"
+    return MonteCarloCompareResponse(**payload)
+
+
+def serialize_scenario_compare_response(raw: Dict[str, Any]) -> ScenarioCompareResponse:
+    payload = dict(raw)
+    payload["base_seed"] = _serialize_decimal_seed(payload.get("base_seed"), "base_seed")
+    payload["derived_seeds"] = [
+        {
+            **item,
+            "derived_seed": _serialize_decimal_seed(item.get("derived_seed"), "derived_seed"),
+        }
+        for item in payload.get("derived_seeds", [])
+    ]
+    payload["individual_results"] = [
+        {
+            **item,
+            "seed_used": _serialize_decimal_seed(item.get("seed_used"), "seed_used"),
+        }
+        for item in payload.get("individual_results", [])
+    ]
+    payload["execution_source"] = "python_fastapi_engine"
+    return ScenarioCompareResponse(**payload)
+

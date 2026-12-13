@@ -1,0 +1,328 @@
+import { Router, type Response } from 'express';
+import {
+  buildHeavySimulationRateLimiter,
+  buildSimulationRateLimiter,
+} from '../../config/security.ts';
+import { type AuthRequest, requireAuth } from '../../middleware/auth.ts';
+import { validateBody } from '../../middleware/validate.ts';
+import { MathEngineError } from './client.ts';
+import {
+  type ModalityRuleRepository,
+  ModalityValidationError,
+  postgresModalityRuleRepository,
+  validateSimulationModalityCoherence,
+} from './modality-validator.ts';
+import {
+  type PublicMonteCarloCompareRequest,
+  type PublicMonteCarloSimulateRequest,
+  type PublicScenarioCompareRequest,
+  publicMonteCarloCompareRequestSchema,
+  publicMonteCarloSimulateRequestSchema,
+  publicScenarioCompareRequestSchema,
+  requestPythonMonteCarloCompare,
+  requestPythonMonteCarloSimulate,
+  requestPythonScenarioCompare,
+  validateSimulationBetsAgainstModality,
+} from './simulations-client.ts';
+
+export const MAX_GLOBAL_CONCURRENT_SIMULATIONS = 4;
+export const MAX_USER_CONCURRENT_SIMULATIONS = 1;
+export const MAX_TRACK_MEMORY_SIMULATIONS = 100_000;
+
+export class SimulationConcurrencyGuard {
+  private activeGlobal = 0;
+  private readonly activeByUid = new Map<string, number>();
+
+  constructor(
+    private readonly maxGlobal: number = MAX_GLOBAL_CONCURRENT_SIMULATIONS,
+    private readonly maxPerUser: number = MAX_USER_CONCURRENT_SIMULATIONS
+  ) {}
+
+  tryAcquire(uid: string): { ok: true } | { ok: false; reason: 'user' | 'global' } {
+    const currentUser = this.activeByUid.get(uid) ?? 0;
+    if (currentUser >= this.maxPerUser) {
+      return { ok: false, reason: 'user' };
+    }
+    if (this.activeGlobal >= this.maxGlobal) {
+      return { ok: false, reason: 'global' };
+    }
+    this.activeGlobal += 1;
+    this.activeByUid.set(uid, currentUser + 1);
+    return { ok: true };
+  }
+
+  release(uid: string): void {
+    if (this.activeGlobal > 0) {
+      this.activeGlobal -= 1;
+    }
+    const currentUser = this.activeByUid.get(uid) ?? 0;
+    if (currentUser <= 1) {
+      this.activeByUid.delete(uid);
+    } else {
+      this.activeByUid.set(uid, currentUser - 1);
+    }
+  }
+
+  getSnapshot() {
+    return {
+      activeGlobal: this.activeGlobal,
+      activeUsers: this.activeByUid.size,
+    };
+  }
+}
+
+export const defaultSimulationConcurrencyGuard = new SimulationConcurrencyGuard();
+
+function enforceTrackMemoryPolicy(
+  req: AuthRequest,
+  res: Response,
+  trackMemory: boolean,
+  numSimulations: number
+): boolean {
+  if (!trackMemory) return true;
+  const role = req.dbUser?.role;
+  if (role !== 'admin' && role !== 'super_admin') {
+    res.status(403).json({
+      error: 'FORBIDDEN',
+      message: 'O parâmetro trackMemory é restrito a administradores autenticados.',
+    });
+    return false;
+  }
+  if (numSimulations > MAX_TRACK_MEMORY_SIMULATIONS) {
+    res.status(400).json({
+      error: 'VALIDATION_ERROR',
+      message: `trackMemory só pode ser habilitado para execuções com até ${MAX_TRACK_MEMORY_SIMULATIONS} simulações.`,
+    });
+    return false;
+  }
+  return true;
+}
+
+function handleSimulationError(error: unknown, res: Response, routeLabel: string) {
+  if (error instanceof ModalityValidationError) {
+    return res.status(error.statusCode).json({
+      error: error.code,
+      message: error.message,
+    });
+  }
+  if (error instanceof MathEngineError) {
+    return res.status(error.statusCode).json({
+      error: error.code,
+      message: error.message,
+    });
+  }
+  console.error(`[simulations-router] Unexpected error in ${routeLabel}:`, error);
+  return res.status(503).json({
+    error: 'MATH_ENGINE_UNAVAILABLE',
+    message: 'Falha de comunicação com o motor matemático Python.',
+  });
+}
+
+export function createSimulationRouters(
+  repository: ModalityRuleRepository = postgresModalityRuleRepository,
+  concurrencyGuard: SimulationConcurrencyGuard = defaultSimulationConcurrencyGuard
+) {
+  const simulationsRouter = Router();
+  const scenariosRouter = Router();
+
+  const simulationRateLimiter = buildSimulationRateLimiter();
+  const heavySimulationRateLimiter = buildHeavySimulationRateLimiter();
+
+  /**
+   * POST /api/simulations/monte-carlo
+   * Executa simulação Monte Carlo unitária no motor Python após validação no PostgreSQL.
+   */
+  simulationsRouter.post(
+    '/monte-carlo',
+    requireAuth,
+    simulationRateLimiter,
+    heavySimulationRateLimiter,
+    validateBody(publicMonteCarloSimulateRequestSchema),
+    async (req: AuthRequest, res: Response) => {
+      const payload = req.body as PublicMonteCarloSimulateRequest;
+      const uid = req.dbUser?.uid;
+      if (!uid) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Autenticação obrigatória para executar simulações.',
+        });
+      }
+
+      if (!enforceTrackMemoryPolicy(req, res, payload.trackMemory, payload.numSimulations)) {
+        return;
+      }
+
+      const acquired = concurrencyGuard.tryAcquire(uid);
+      if (!acquired.ok) {
+        return res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message:
+            acquired.reason === 'user'
+              ? 'Você já possui uma simulação em andamento neste servidor. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência local atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+        });
+      }
+
+      try {
+        const modality = await validateSimulationModalityCoherence(
+          payload.lotteryCode,
+          repository
+        );
+        const betValidationErr = validateSimulationBetsAgainstModality(modality, {
+          chosenCount: payload.chosenCount,
+          referenceBet: payload.referenceBet,
+        });
+        if (betValidationErr) {
+          return res.status(400).json({
+            error: betValidationErr.code,
+            message: betValidationErr.message,
+          });
+        }
+
+        const result = await requestPythonMonteCarloSimulate({
+          modality,
+          input: payload,
+        });
+        return res.json(result);
+      } catch (error) {
+        return handleSimulationError(error, res, '/api/simulations/monte-carlo');
+      } finally {
+        concurrencyGuard.release(uid);
+      }
+    }
+  );
+
+  /**
+   * POST /api/simulations/compare
+   * Compara de 1 a 10 configurações de apostas via Monte Carlo.
+   */
+  simulationsRouter.post(
+    '/compare',
+    requireAuth,
+    simulationRateLimiter,
+    heavySimulationRateLimiter,
+    validateBody(publicMonteCarloCompareRequestSchema),
+    async (req: AuthRequest, res: Response) => {
+      const payload = req.body as PublicMonteCarloCompareRequest;
+      const uid = req.dbUser?.uid;
+      if (!uid) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Autenticação obrigatória para executar comparações Monte Carlo.',
+        });
+      }
+
+      if (!enforceTrackMemoryPolicy(req, res, payload.trackMemory, payload.numSimulations)) {
+        return;
+      }
+
+      const acquired = concurrencyGuard.tryAcquire(uid);
+      if (!acquired.ok) {
+        return res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message:
+            acquired.reason === 'user'
+              ? 'Você já possui uma simulação em andamento neste servidor. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência local atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+        });
+      }
+
+      try {
+        const modality = await validateSimulationModalityCoherence(
+          payload.lotteryCode,
+          repository
+        );
+        const betValidationErr = validateSimulationBetsAgainstModality(modality, {
+          configurations: payload.configurations,
+        });
+        if (betValidationErr) {
+          return res.status(400).json({
+            error: betValidationErr.code,
+            message: betValidationErr.message,
+          });
+        }
+
+        const result = await requestPythonMonteCarloCompare({
+          modality,
+          input: payload,
+        });
+        return res.json(result);
+      } catch (error) {
+        return handleSimulationError(error, res, '/api/simulations/compare');
+      } finally {
+        concurrencyGuard.release(uid);
+      }
+    }
+  );
+
+  /**
+   * POST /api/scenarios/compare
+   * Laboratório de Cenários: comparação pareada/independente + cobertura combinatória + tarifas verificadas do PostgreSQL.
+   */
+  scenariosRouter.post(
+    '/compare',
+    requireAuth,
+    simulationRateLimiter,
+    heavySimulationRateLimiter,
+    validateBody(publicScenarioCompareRequestSchema),
+    async (req: AuthRequest, res: Response) => {
+      const payload = req.body as PublicScenarioCompareRequest;
+      const uid = req.dbUser?.uid;
+      if (!uid) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Autenticação obrigatória para executar o Laboratório de Cenários.',
+        });
+      }
+
+      if (!enforceTrackMemoryPolicy(req, res, payload.trackMemory, payload.numSimulations)) {
+        return;
+      }
+
+      const acquired = concurrencyGuard.tryAcquire(uid);
+      if (!acquired.ok) {
+        return res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message:
+            acquired.reason === 'user'
+              ? 'Você já possui uma simulação em andamento neste servidor. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência local atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+        });
+      }
+
+      try {
+        const modality = await validateSimulationModalityCoherence(
+          payload.lotteryCode,
+          repository,
+          payload.referenceDate
+        );
+        const betValidationErr = validateSimulationBetsAgainstModality(modality, {
+          configurations: payload.configurations,
+        });
+        if (betValidationErr) {
+          return res.status(400).json({
+            error: betValidationErr.code,
+            message: betValidationErr.message,
+          });
+        }
+
+        const result = await requestPythonScenarioCompare({
+          modality,
+          input: payload,
+          tariffRecords: modality.tariffRecords,
+        });
+        return res.json(result);
+      } catch (error) {
+        return handleSimulationError(error, res, '/api/scenarios/compare');
+      } finally {
+        concurrencyGuard.release(uid);
+      }
+    }
+  );
+
+  return { simulationsRouter, scenariosRouter };
+}
+
+const defaultRouters = createSimulationRouters();
+export const simulationsRouter = defaultRouters.simulationsRouter;
+export const scenariosRouter = defaultRouters.scenariosRouter;

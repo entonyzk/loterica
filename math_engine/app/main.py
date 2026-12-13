@@ -20,6 +20,12 @@ from .core.contracts import (
     CombinationsCoverageRequest,
     CombinationsGenerateRequest,
     HitProbabilityDetail,
+    MonteCarloCompareRequest,
+    MonteCarloCompareResponse,
+    MonteCarloSimulateRequest,
+    MonteCarloSimulateResponse,
+    ScenarioCompareRequest,
+    ScenarioCompareResponse,
     SpecializedProbabilityRequest,
     StatisticsBaseRequest,
     StatisticsComparePeriodsRequest,
@@ -27,6 +33,10 @@ from .core.contracts import (
     StatisticsFrequenciesRequest,
     TheoreticalProbabilityRequest,
     TheoreticalProbabilityResponse,
+    parse_decimal_seed_to_int,
+    serialize_monte_carlo_compare_response,
+    serialize_monte_carlo_simulate_response,
+    serialize_scenario_compare_response,
 )
 from .models import (
     UnregisteredLotteryError,
@@ -34,6 +44,11 @@ from .models import (
     resolve_lottery_model,
     validate_specialized_lottery_params,
 )
+from .monte_carlo import (
+    compare_game_configurations,
+    run_monte_carlo_simulation,
+)
+from .scenario_lab import run_scenario_comparison
 from .statistics import (
     compare_historical_periods,
     compute_cooccurrences,
@@ -499,4 +514,83 @@ def statistics_compare_periods_endpoint(payload: StatisticsComparePeriodsRequest
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# --- Endpoints da Etapa 5.3: Motor Monte Carlo e Laboratório de Cenários ---
+
+
+@app.post("/v1/monte-carlo/simulate", response_model=MonteCarloSimulateResponse)
+def monte_carlo_simulate_endpoint(payload: MonteCarloSimulateRequest):
+    try:
+        parsed_seed = parse_decimal_seed_to_int(payload.seed)
+        raw = run_monte_carlo_simulation(
+            lottery_code=payload.lottery_code,
+            num_simulations=payload.num_simulations,
+            batch_size=payload.batch_size,
+            seed=parsed_seed,
+            chosen_count=payload.chosen_count,
+            reference_bet=payload.reference_bet,
+            consider_order=payload.consider_order,
+            confidence_level=payload.confidence_level,
+            observation_points=payload.observation_points,
+            track_memory=payload.track_memory,
+        )
+        return serialize_monte_carlo_simulate_response(raw)
+    except UnregisteredLotteryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/monte-carlo/compare", response_model=MonteCarloCompareResponse)
+def monte_carlo_compare_endpoint(payload: MonteCarloCompareRequest):
+    try:
+        parsed_seed = parse_decimal_seed_to_int(payload.seed)
+        raw = compare_game_configurations(
+            lottery_code=payload.lottery_code,
+            configurations=[c.model_dump(exclude_none=True) for c in payload.configurations],
+            num_simulations=payload.num_simulations,
+            batch_size=payload.batch_size,
+            seed=parsed_seed,
+            confidence_level=payload.confidence_level,
+            observation_points=payload.observation_points,
+            independent_streams=payload.independent_streams,
+            track_memory=payload.track_memory,
+        )
+        return serialize_monte_carlo_compare_response(raw)
+    except UnregisteredLotteryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/scenarios/compare", response_model=ScenarioCompareResponse)
+def scenarios_compare_endpoint(payload: ScenarioCompareRequest):
+    try:
+        parsed_seed = parse_decimal_seed_to_int(payload.seed)
+        raw = run_scenario_comparison(
+            lottery_code=payload.lottery_code,
+            configurations=[c.model_dump(exclude_none=True) for c in payload.configurations],
+            num_simulations=payload.num_simulations,
+            batch_size=payload.batch_size,
+            seed=parsed_seed,
+            confidence_level=payload.confidence_level,
+            observation_points=payload.observation_points,
+            independent_streams=payload.independent_streams,
+            reference_date=payload.reference_date,
+            tariff_records=[t.model_dump() for t in payload.tariff_records],
+            track_memory=payload.track_memory,
+        )
+        return serialize_scenario_compare_response(raw)
+    except UnregisteredLotteryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
 

@@ -465,6 +465,70 @@ export function buildOpenApiSpec() {
           responses: { '200': { description: 'Comparativo multi-período com deltas e alertas de amostra' } },
         },
       },
+      '/api/simulations/monte-carlo': {
+        post: {
+          summary: 'Etapa 5.3 — Execução unitária do Motor Monte Carlo no microsserviço Python',
+          description:
+            'Requer autenticação Firebase. Valida regras vigentes no PostgreSQL, aplica semáforo local (4 globais / 1 por usuário) e padroniza seeds como strings decimais.',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: {
+            '200': { description: 'Relatório Monte Carlo reproduzível e validado' },
+            '400': { description: 'Parâmetros ou aposta inválidos' },
+            '401': { description: 'Não autenticado' },
+            '403': { description: 'Conta suspensa ou trackMemory restrito a admin' },
+            '404': { description: 'Modalidade não suportada ou ausente' },
+            '409': { description: 'Modalidade sem regra vigente ou conflito PostgreSQL vs Python' },
+            '422': { description: 'Parâmetros rejeitados pelo motor Python' },
+            '429': { description: 'Limite de taxa ou concorrência atingido' },
+            '501': { description: 'Modelo matemático ainda não habilitado para a modalidade' },
+            '502': { description: 'Falha de integridade ou contrato na resposta Python' },
+            '503': { description: 'Motor Python indisponível' },
+            '504': { description: 'Timeout do motor Python' },
+          },
+        },
+      },
+      '/api/simulations/compare': {
+        post: {
+          summary: 'Etapa 5.3 — Comparação Monte Carlo de 1 a 10 configurações de aposta',
+          description:
+            'Suporta fluxo compartilhado pareado ou fluxos independentes com derivação SHA-256 de seeds.',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: {
+            '200': { description: 'Comparativo Monte Carlo validado' },
+            '400': { description: 'Configurações ou limites síncronos inválidos' },
+            '401': { description: 'Não autenticado' },
+            '403': { description: 'Acesso negado' },
+            '409': { description: 'Conflito ou ausência de regra vigente no PostgreSQL' },
+            '429': { description: 'Limite de taxa ou concorrência atingido' },
+            '502': { description: 'Falha de integridade na resposta Python' },
+            '503': { description: 'Motor Python indisponível' },
+            '504': { description: 'Timeout do motor Python' },
+          },
+        },
+      },
+      '/api/scenarios/compare': {
+        post: {
+          summary: 'Etapa 5.3 — Laboratório de Cenários (simulação + cobertura combinatória + tarifas verificadas PostgreSQL)',
+          description:
+            'Consulta lottery_tariff_versions no PostgreSQL e encaminha explicitamente tariff_records ao Python sem fallback comercial.',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          responses: {
+            '200': { description: 'Relatório consolidado do Laboratório de Cenários' },
+            '400': { description: 'Parâmetros, configurações ou referenceDate inválidos' },
+            '401': { description: 'Não autenticado' },
+            '403': { description: 'Acesso negado' },
+            '409': { description: 'Conflito ou ausência de regra vigente no PostgreSQL' },
+            '422': { description: 'Parâmetros ou tarifas rejeitados pelo Python' },
+            '429': { description: 'Limite de taxa ou concorrência atingido' },
+            '502': { description: 'Falha de integridade na resposta Python' },
+            '503': { description: 'Motor Python indisponível' },
+            '504': { description: 'Timeout do motor Python' },
+          },
+        },
+      },
       '/api/simulations': {
         post: {
           summary: 'Submissão de simulação Monte Carlo com semente reproduzível (Planejado — Etapa 5)',

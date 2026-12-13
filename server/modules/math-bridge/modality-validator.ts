@@ -659,3 +659,293 @@ export async function resolveAndValidateTheoreticalInput(
     },
   };
 }
+
+export interface RegisteredLotterySpecMirror {
+  code: string;
+  mathModelType: LotteryMathModelType;
+  implemented: boolean;
+  universeSize: number | null;
+  drawnCount: number | null;
+  minNumbersToChoose: number | null;
+  maxNumbersToChoose: number | null;
+  officialPrizeHits: number[] | null;
+}
+
+export const REGISTERED_LOTTERY_SPECS_MIRROR: Record<string, RegisteredLotterySpecMirror> = {
+  'mega-sena': {
+    code: 'mega-sena',
+    mathModelType: 'hypergeometric_single_group',
+    implemented: true,
+    universeSize: 60,
+    drawnCount: 6,
+    minNumbersToChoose: 6,
+    maxNumbersToChoose: 20,
+    officialPrizeHits: [4, 5, 6],
+  },
+  lotofacil: {
+    code: 'lotofacil',
+    mathModelType: 'hypergeometric_single_group',
+    implemented: true,
+    universeSize: 25,
+    drawnCount: 15,
+    minNumbersToChoose: 15,
+    maxNumbersToChoose: 20,
+    officialPrizeHits: [11, 12, 13, 14, 15],
+  },
+  quina: {
+    code: 'quina',
+    mathModelType: 'hypergeometric_single_group',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+  lotomania: {
+    code: 'lotomania',
+    mathModelType: 'hypergeometric_single_group',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+  timemania: {
+    code: 'timemania',
+    mathModelType: 'extra_field_combinatorial',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+  'dupla-sena': {
+    code: 'dupla-sena',
+    mathModelType: 'multi_extraction',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+  'dia-de-sorte': {
+    code: 'dia-de-sorte',
+    mathModelType: 'extra_field_combinatorial',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+  'super-sete': {
+    code: 'super-sete',
+    mathModelType: 'positional_columns',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+  'mais-milionaria': {
+    code: 'mais-milionaria',
+    mathModelType: 'extra_field_combinatorial',
+    implemented: false,
+    universeSize: null,
+    drawnCount: null,
+    minNumbersToChoose: null,
+    maxNumbersToChoose: null,
+    officialPrizeHits: null,
+  },
+};
+
+export interface TariffRecordHttpPayload {
+  lottery_code: string;
+  version_number: number;
+  simple_bet_price_cents: number | null;
+  valid_from: string;
+  valid_to: string | null;
+  official_source: string;
+  source_url: string | null;
+  is_verified: boolean;
+  notes: string;
+}
+
+export function serializeTariffVersionsForPython(
+  lotteryCode: string,
+  tariffs: readonly ModalityTariffVersionRecord[]
+): TariffRecordHttpPayload[] {
+  const normalizedCode = lotteryCode.trim().toLowerCase();
+  return tariffs.map((t) => ({
+    lottery_code: normalizedCode,
+    version_number: t.versionNumber,
+    simple_bet_price_cents: t.simpleBetPriceCents,
+    valid_from: t.validFrom.toISOString(),
+    valid_to: t.validTo ? t.validTo.toISOString() : null,
+    official_source: t.officialSource,
+    source_url: t.sourceUrl ?? null,
+    is_verified: Boolean(t.isVerified),
+    notes: t.notes ?? '',
+  }));
+}
+
+export interface ValidatedSimulationModalityContext {
+  lotteryId: number;
+  lotteryCode: string;
+  lotteryName: string;
+  ruleVersionId: number;
+  ruleVersionNumber: number;
+  ruleValidFrom: string;
+  ruleValidTo: string | null;
+  referenceDate: string;
+  universeMin: number;
+  universeMax: number;
+  universeSize: number;
+  drawnCount: number;
+  minNumbersToChoose: number;
+  maxNumbersToChoose: number;
+  mathModelType: LotteryMathModelType;
+  prizeTiers: PrizeTierConfigItem[];
+  officialSource: string;
+  simpleBetPriceCents: number | null;
+  tariffVersionId: number | null;
+  tariffIsVerified: boolean;
+  tariffRecords: TariffRecordHttpPayload[];
+}
+
+export async function validateSimulationModalityCoherence(
+  lotteryCode: string,
+  repository: ModalityRuleRepository = postgresModalityRuleRepository,
+  referenceDate?: string
+): Promise<ValidatedSimulationModalityContext> {
+  const normalizedCode = lotteryCode.trim().toLowerCase();
+  const mirrorSpec = REGISTERED_LOTTERY_SPECS_MIRROR[normalizedCode];
+  if (!mirrorSpec) {
+    throw new ModalityValidationError(
+      'LOTTERY_NOT_SUPPORTED',
+      404,
+      `Modalidade "${lotteryCode}" não está cadastrada para simulações Monte Carlo.`
+    );
+  }
+  if (!mirrorSpec.implemented) {
+    throw new ModalityValidationError(
+      'MATH_MODEL_NOT_IMPLEMENTED',
+      501,
+      `Modalidade "${normalizedCode}" ainda não possui modelo Monte Carlo habilitado.`
+    );
+  }
+
+  const lottery = await repository.findLotteryByCode(normalizedCode);
+  if (!lottery) {
+    throw new ModalityValidationError(
+      'LOTTERY_NOT_FOUND',
+      404,
+      `Modalidade "${normalizedCode}" não encontrada no catálogo PostgreSQL.`
+    );
+  }
+
+  const effectiveReferenceDate = referenceDate
+    ? parseExplicitReferenceDate(referenceDate)
+    : new Date();
+
+  const ruleVersions = await repository.findRuleVersionsByLotteryId(lottery.id);
+  const activeRule = selectActiveVerifiedRuleVersion(ruleVersions, effectiveReferenceDate);
+  if (!activeRule) {
+    const hasAnyVerified = ruleVersions.some(
+      (r) => r.isVerified && hasCompleteRuleParameters(r)
+    );
+    if (hasAnyVerified) {
+      throw new ModalityValidationError(
+        'RULE_NOT_EFFECTIVE_AT_DATE',
+        409,
+        `Nenhuma versão de regra verificada para "${lottery.name}" está vigente em ${effectiveReferenceDate.toISOString()}.`
+      );
+    }
+    throw new ModalityValidationError(
+      'MODALITY_AWAITING_CONFIGURATION',
+      409,
+      `Modalidade "${lottery.name}" aguarda configuração oficial verificada.`
+    );
+  }
+
+  const universeMin = activeRule.numberUniverseMin!;
+  const universeMax = activeRule.numberUniverseMax!;
+  const universeSize = universeMax - universeMin + 1;
+  const drawnCount = activeRule.drawnNumbersCount!;
+  const minChoose = activeRule.minNumbersToChoose!;
+  const maxChoose = activeRule.maxNumbersToChoose!;
+  const mathModelType = normalizeMathModelType(activeRule.mathModelType);
+  const prizeTiers = normalizePrizeTiers(activeRule.prizeTiersConfig);
+
+  if (
+    universeMin !== 1 ||
+    mirrorSpec.universeSize !== universeSize ||
+    mirrorSpec.drawnCount !== drawnCount ||
+    mirrorSpec.mathModelType !== mathModelType ||
+    (mirrorSpec.minNumbersToChoose !== null && minChoose < mirrorSpec.minNumbersToChoose) ||
+    (mirrorSpec.maxNumbersToChoose !== null && maxChoose > mirrorSpec.maxNumbersToChoose) ||
+    maxChoose < minChoose
+  ) {
+    throw new ModalityValidationError(
+      'MODALITY_RULE_CONFLICT',
+      409,
+      `Regra vigente v${activeRule.versionNumber} de "${normalizedCode}" no PostgreSQL diverge da especificação oficial do motor matemático.`
+    );
+  }
+
+  if (mirrorSpec.officialPrizeHits && prizeTiers.length > 0) {
+    const dbHits = [...new Set(prizeTiers.map((t) => t.hits))].sort((a, b) => a - b);
+    const specHits = [...mirrorSpec.officialPrizeHits].sort((a, b) => a - b);
+    if (
+      dbHits.length !== specHits.length ||
+      dbHits.some((h, idx) => h !== specHits[idx])
+    ) {
+      throw new ModalityValidationError(
+        'MODALITY_RULE_CONFLICT',
+        409,
+        `Faixas de premiação da regra v${activeRule.versionNumber} de "${normalizedCode}" no PostgreSQL divergem do motor matemático.`
+      );
+    }
+  }
+
+  const rawTariffs = repository.findTariffVersionsByLotteryId
+    ? await repository.findTariffVersionsByLotteryId(lottery.id)
+    : [];
+  const activeTariff =
+    rawTariffs.length > 0
+      ? selectActiveTariffVersion(rawTariffs, effectiveReferenceDate)
+      : null;
+  const tariffIsVerified = Boolean(
+    activeTariff && activeTariff.isVerified && activeTariff.simpleBetPriceCents !== null
+  );
+
+  return {
+    lotteryId: lottery.id,
+    lotteryCode: lottery.code,
+    lotteryName: lottery.name,
+    ruleVersionId: activeRule.id,
+    ruleVersionNumber: activeRule.versionNumber,
+    ruleValidFrom: activeRule.validFrom.toISOString(),
+    ruleValidTo: activeRule.validTo ? activeRule.validTo.toISOString() : null,
+    referenceDate: effectiveReferenceDate.toISOString(),
+    universeMin,
+    universeMax,
+    universeSize,
+    drawnCount,
+    minNumbersToChoose: minChoose,
+    maxNumbersToChoose: maxChoose,
+    mathModelType,
+    prizeTiers,
+    officialSource: activeRule.officialSource,
+    simpleBetPriceCents: tariffIsVerified ? activeTariff!.simpleBetPriceCents : null,
+    tariffVersionId: activeTariff ? activeTariff.id : null,
+    tariffIsVerified,
+    tariffRecords: serializeTariffVersionsForPython(lottery.code, rawTariffs),
+  };
+}
+

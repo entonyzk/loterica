@@ -96,10 +96,10 @@ const MODULE_ROADMAP = [
     status: 'Implementado',
   },
   {
-    name: 'Simulador Monte Carlo com Semente Reproduzível',
+    name: 'Simulador Monte Carlo, Comparador e Laboratório de Cenários',
     module: 'Simulações',
     stage: 'Etapa 5',
-    status: 'Planejado',
+    status: 'Implementado',
   },
   {
     name: 'Motor de Backtesting, Gerador e Fechamentos Combinatórios',

@@ -32,11 +32,16 @@ export const MAX_TRACK_MEMORY_SIMULATIONS = 100_000;
 export class SimulationConcurrencyGuard {
   private activeGlobal = 0;
   private readonly activeByUid = new Map<string, number>();
+  private readonly maxGlobal: number;
+  private readonly maxPerUser: number;
 
   constructor(
-    private readonly maxGlobal: number = MAX_GLOBAL_CONCURRENT_SIMULATIONS,
-    private readonly maxPerUser: number = MAX_USER_CONCURRENT_SIMULATIONS
-  ) {}
+    maxGlobal: number = MAX_GLOBAL_CONCURRENT_SIMULATIONS,
+    maxPerUser: number = MAX_USER_CONCURRENT_SIMULATIONS
+  ) {
+    this.maxGlobal = maxGlobal;
+    this.maxPerUser = maxPerUser;
+  }
 
   tryAcquire(uid: string): { ok: true } | { ok: false; reason: 'user' | 'global' } {
     const currentUser = this.activeByUid.get(uid) ?? 0;

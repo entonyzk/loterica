@@ -484,13 +484,29 @@ CREATE TRIGGER trg_simulations_parent_integrity
   FOR EACH ROW
   EXECUTE FUNCTION fn_simulations_validate_parent();
 
--- 7.2. Imutabilidade de `simulations` (permite apenas title/notes enquanto ativa, transição -> deleted e RI ON DELETE SET NULL)
+-- 7.2. Máquina de estados e imutabilidade de `simulations`
+-- Máquina de estados explícita:
+--   planned   -> queued | deleted
+--   queued    -> running | failed | deleted
+--   running   -> completed | failed | deleted
+--   completed -> deleted  (terminal de execução)
+--   failed    -> deleted  (terminal de execução)
+--   deleted   -> (terminal absoluto; exceto RI ON DELETE SET NULL após purga do pai)
+--
+-- Política de colunas:
+-- - Identidade, parâmetros, seeds, versões, assinatura de reprodutibilidade, retenção e created_at são sempre imutáveis.
+-- - `deterministic_result_sha256`, `deterministic_hash_version`, `summary_results`, `duration_ms` e `executed_at_utc`
+--   são write-once: só podem deixar de ser NULL na transição `running -> completed`.
+-- - `title` e `notes` podem ser editados enquanto `status <> 'deleted'`.
+-- - `updated_at` não pode ser NULL nem retroceder; é avançado para NOW() quando omitido pelo chamador.
 CREATE OR REPLACE FUNCTION fn_simulations_enforce_immutability()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
   v_parent_ri_set_null BOOLEAN;
+  v_is_completing BOOLEAN;
+  v_transition_allowed BOOLEAN;
 BEGIN
   -- Detecta ação referencial legítima ON DELETE SET NULL após remoção física do pai
   v_parent_ri_set_null := (
@@ -507,7 +523,7 @@ BEGIN
     RAISE EXCEPTION 'simulations.parent_simulation_id é imutável após a criação (exceto ON DELETE SET NULL na purga do pai).';
   END IF;
 
-  -- Verifica imutabilidade absoluta das colunas de identidade, parâmetros, versões, hashes e retenção
+  -- Verifica imutabilidade absoluta das colunas de identidade, parâmetros, versões, assinatura e retenção
   IF NEW.id IS DISTINCT FROM OLD.id
      OR NEW.public_id IS DISTINCT FROM OLD.public_id
      OR NEW.user_id IS DISTINCT FROM OLD.user_id
@@ -534,12 +550,7 @@ BEGIN
      OR NEW.rng_generator_id IS DISTINCT FROM OLD.rng_generator_id
      OR NEW.reproducibility_signature IS DISTINCT FROM OLD.reproducibility_signature
      OR NEW.reproducibility_level IS DISTINCT FROM OLD.reproducibility_level
-     OR NEW.deterministic_result_sha256 IS DISTINCT FROM OLD.deterministic_result_sha256
-     OR NEW.deterministic_hash_version IS DISTINCT FROM OLD.deterministic_hash_version
-     OR NEW.summary_results IS DISTINCT FROM OLD.summary_results
      OR NEW.execution_origin IS DISTINCT FROM OLD.execution_origin
-     OR NEW.duration_ms IS DISTINCT FROM OLD.duration_ms
-     OR NEW.executed_at_utc IS DISTINCT FROM OLD.executed_at_utc
      OR NEW.retention_expires_at IS DISTINCT FROM OLD.retention_expires_at
      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'Colunas imutáveis de simulations não podem ser alteradas após a persistência.';
@@ -550,6 +561,11 @@ BEGIN
     IF v_parent_ri_set_null
        AND NEW.status IS NOT DISTINCT FROM OLD.status
        AND NEW.deleted_at IS NOT DISTINCT FROM OLD.deleted_at
+       AND NEW.deterministic_result_sha256 IS NOT DISTINCT FROM OLD.deterministic_result_sha256
+       AND NEW.deterministic_hash_version IS NOT DISTINCT FROM OLD.deterministic_hash_version
+       AND NEW.summary_results IS NOT DISTINCT FROM OLD.summary_results
+       AND NEW.duration_ms IS NOT DISTINCT FROM OLD.duration_ms
+       AND NEW.executed_at_utc IS NOT DISTINCT FROM OLD.executed_at_utc
        AND NEW.title IS NOT DISTINCT FROM OLD.title
        AND NEW.notes IS NOT DISTINCT FROM OLD.notes
        AND NEW.updated_at IS NOT DISTINCT FROM OLD.updated_at THEN
@@ -558,14 +574,53 @@ BEGIN
     RAISE EXCEPTION 'Simulação já excluída logicamente (status=deleted) não pode ser modificada ou restaurada.';
   END IF;
 
-  -- Permite apenas manter status atual ou transicionar para deleted
-  IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status <> 'deleted' THEN
-    RAISE EXCEPTION 'Transição de status inválida em simulations (% -> %).', OLD.status, NEW.status;
+  -- Valida máquina de estados explícita
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    v_transition_allowed := (
+      (OLD.status = 'planned'   AND NEW.status IN ('queued', 'deleted'))
+      OR (OLD.status = 'queued'    AND NEW.status IN ('running', 'failed', 'deleted'))
+      OR (OLD.status = 'running'   AND NEW.status IN ('completed', 'failed', 'deleted'))
+      OR (OLD.status = 'completed' AND NEW.status = 'deleted')
+      OR (OLD.status = 'failed'    AND NEW.status = 'deleted')
+    );
+
+    IF NOT COALESCE(v_transition_allowed, FALSE) THEN
+      RAISE EXCEPTION 'Transição de status inválida em simulations (% -> %).', OLD.status, NEW.status;
+    END IF;
+  END IF;
+
+  -- Campos de finalização: estritamente imutáveis, exceto preenchimento único (NULL -> valor) em running -> completed
+  v_is_completing := (OLD.status = 'running' AND NEW.status = 'completed');
+
+  IF (NEW.deterministic_result_sha256 IS DISTINCT FROM OLD.deterministic_result_sha256
+      AND NOT (v_is_completing AND OLD.deterministic_result_sha256 IS NULL))
+     OR (NEW.deterministic_hash_version IS DISTINCT FROM OLD.deterministic_hash_version
+      AND NOT (v_is_completing AND OLD.deterministic_hash_version IS NULL))
+     OR (NEW.summary_results IS DISTINCT FROM OLD.summary_results
+      AND NOT (v_is_completing AND OLD.summary_results IS NULL))
+     OR (NEW.duration_ms IS DISTINCT FROM OLD.duration_ms
+      AND NOT (v_is_completing AND OLD.duration_ms IS NULL))
+     OR (NEW.executed_at_utc IS DISTINCT FROM OLD.executed_at_utc
+      AND NOT (v_is_completing AND OLD.executed_at_utc IS NULL)) THEN
+    RAISE EXCEPTION 'Colunas de resultado/execução de simulations são imutáveis após a persistência (preenchimento único permitido apenas em running -> completed).';
   END IF;
 
   -- Impede modificar deleted_at se já preenchido
   IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at THEN
     RAISE EXCEPTION 'simulations.deleted_at é imutável após preenchimento.';
+  END IF;
+
+  -- Garante consistência temporal de updated_at em qualquer mutação ativa
+  IF NEW.updated_at IS NULL THEN
+    RAISE EXCEPTION 'simulations.updated_at não pode ser nulo.';
+  END IF;
+
+  IF NEW.updated_at < OLD.updated_at THEN
+    RAISE EXCEPTION 'simulations.updated_at não pode retroceder.';
+  END IF;
+
+  IF NOT v_parent_ri_set_null AND NEW.updated_at IS NOT DISTINCT FROM OLD.updated_at THEN
+    NEW.updated_at := GREATEST(OLD.updated_at, NOW());
   END IF;
 
   RETURN NEW;
@@ -578,7 +633,7 @@ CREATE TRIGGER trg_simulations_immutability
   FOR EACH ROW
   EXECUTE FUNCTION fn_simulations_enforce_immutability();
 
--- 7.3. Imutabilidade total de `simulation_results` e bloqueio de inserção em simulação excluída
+-- 7.3. Imutabilidade total de `simulation_results` e bloqueio de inserção fora de status='completed'
 CREATE OR REPLACE FUNCTION fn_simulation_results_immutable()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -594,6 +649,8 @@ CREATE TRIGGER trg_simulation_results_immutability
   FOR EACH ROW
   EXECUTE FUNCTION fn_simulation_results_immutable();
 
+-- Somente simulações com status = 'completed' podem receber seu payload final imutável.
+-- FOR SHARE evita corrida com exclusão lógica concorrente.
 CREATE OR REPLACE FUNCTION fn_simulation_results_check_simulation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -603,7 +660,8 @@ DECLARE
 BEGIN
   SELECT status INTO v_status
   FROM simulations
-  WHERE id = NEW.simulation_id;
+  WHERE id = NEW.simulation_id
+  FOR SHARE;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Simulação (id=%) inexistente para simulation_results.', NEW.simulation_id;
@@ -611,6 +669,10 @@ BEGIN
 
   IF v_status = 'deleted' THEN
     RAISE EXCEPTION 'Não é permitido inserir simulation_results para simulação excluída logicamente (id=%).', NEW.simulation_id;
+  END IF;
+
+  IF v_status <> 'completed' THEN
+    RAISE EXCEPTION 'Não é permitido inserir simulation_results enquanto a simulação (id=%) está com status=%. Somente status=completed pode receber resultado final.', NEW.simulation_id, v_status;
   END IF;
 
   RETURN NEW;

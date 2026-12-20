@@ -840,4 +840,253 @@ describe('Integração PostgreSQL — Etapa 5.4 Fase 2 (Migração 0004 em 3 eta
       c.release();
     }
   });
+
+  it('6. aplica máquina de estados de simulations (transições válidas/inválidas, write-once na conclusão, updated_at e simulation_results apenas em completed)', async () => {
+    const schema = 'mig_0004_lifecycle_test';
+    const client = await pool.connect();
+    let ids: Awaited<ReturnType<typeof seedBaseEntities>>;
+    try {
+      await setupPre0004Schema(client, schema);
+      ids = await seedBaseEntities(client);
+    } finally {
+      client.release();
+    }
+
+    await runSimulationPersistenceMigration(pool, { searchPath: schema });
+
+    const c = await pool.connect();
+    try {
+      await c.query(`SET search_path TO "${schema}"`);
+
+      // Caminho feliz: planned -> queued -> running -> completed (com preenchimento write-once dos hashes/resumo)
+      const simARes = await c.query<{ id: number; updated_at: Date }>(
+        `INSERT INTO simulations (
+           public_id, user_id, lottery_type_id, rule_version_id, simulation_kind, method,
+           iterations_count, random_seed, parameters, normalized_parameters, reference_date_utc,
+           cost_available, engine_execution_id, contract_version, engine_version, python_version,
+           python_implementation, rng_algorithm, rng_generator_id, reproducibility_signature,
+           reproducibility_level, status, execution_origin, duration_ms, executed_at_utc,
+           retention_expires_at, created_at, updated_at
+         ) VALUES (
+           $1::uuid, $2, $3, $4, 'monte_carlo', 'monte_carlo',
+           1000, '42', '{}'::jsonb, '{}'::jsonb, '2026-12-20T10:00:00Z',
+           FALSE, 'life-exec-a', '5.3.1', '1.1.0', '3.11.2',
+           'CPython', 'MT19937', 'python-random-mt19937', $5,
+           'exact', 'planned', 'receipt', 0, '2026-12-20T10:00:00Z',
+           '2027-12-20T10:00:00Z', '2026-12-20T10:00:00Z', '2026-12-20T10:00:00Z'
+         ) RETURNING id, updated_at`,
+        [crypto.randomUUID(), ids.user1Id, ids.megaId, ids.ruleMegaId, HEX_A]
+      );
+      const simA = simARes.rows[0].id;
+      const initialUpdatedAt = simARes.rows[0].updated_at;
+
+      // Bloqueia inserção de simulation_results enquanto status = 'planned'
+      await expect(
+        c.query(
+          `INSERT INTO simulation_results (simulation_id, result_payload, result_payload_sha256, result_payload_bytes, canonicalization_version)
+           VALUES ($1, '{"ok":true}'::jsonb, $2, 11, 'rfc8785-jcs-v1')`,
+          [simA, HEX_A]
+        )
+      ).rejects.toThrow(/Somente status=completed/);
+
+      // Bloqueia saltos inválidos a partir de planned (planned -> running, planned -> completed, planned -> failed)
+      for (const badStatus of ['running', 'completed', 'failed']) {
+        await expect(
+          c.query(
+            `UPDATE simulations SET status = $2, updated_at = NOW() WHERE id = $1`,
+            [simA, badStatus]
+          )
+        ).rejects.toThrow(/Transição de status inválida/);
+      }
+
+      // Bloqueia retrocesso de updated_at
+      await expect(
+        c.query(
+          `UPDATE simulations SET title = 'Retrocesso', updated_at = '2020-01-01T00:00:00Z' WHERE id = $1`,
+          [simA]
+        )
+      ).rejects.toThrow(/updated_at não pode retroceder/);
+
+      // planned -> queued (avança updated_at automaticamente mesmo sem especificar updated_at)
+      const qRes = await c.query<{ status: string; updated_at: Date }>(
+        `UPDATE simulations SET status = 'queued' WHERE id = $1 RETURNING status, updated_at`,
+        [simA]
+      );
+      expect(qRes.rows[0].status).toBe('queued');
+      expect(qRes.rows[0].updated_at.getTime()).toBeGreaterThanOrEqual(initialUpdatedAt.getTime());
+
+      // Bloqueia inserção de simulation_results em queued
+      await expect(
+        c.query(
+          `INSERT INTO simulation_results (simulation_id, result_payload, result_payload_sha256, result_payload_bytes, canonicalization_version)
+           VALUES ($1, '{"ok":true}'::jsonb, $2, 11, 'rfc8785-jcs-v1')`,
+          [simA, HEX_A]
+        )
+      ).rejects.toThrow(/Somente status=completed/);
+
+      // Bloqueia queued -> planned e queued -> completed
+      for (const badStatus of ['planned', 'completed']) {
+        await expect(
+          c.query(`UPDATE simulations SET status = $2 WHERE id = $1`, [simA, badStatus])
+        ).rejects.toThrow(/Transição de status inválida/);
+      }
+
+      // queued -> running
+      const rRes = await c.query<{ status: string }>(
+        `UPDATE simulations SET status = 'running' WHERE id = $1 RETURNING status`,
+        [simA]
+      );
+      expect(rRes.rows[0].status).toBe('running');
+
+      // Bloqueia inserção de simulation_results em running
+      await expect(
+        c.query(
+          `INSERT INTO simulation_results (simulation_id, result_payload, result_payload_sha256, result_payload_bytes, canonicalization_version)
+           VALUES ($1, '{"ok":true}'::jsonb, $2, 11, 'rfc8785-jcs-v1')`,
+          [simA, HEX_A]
+        )
+      ).rejects.toThrow(/Somente status=completed/);
+
+      // Bloqueia running -> planned e running -> queued
+      for (const badStatus of ['planned', 'queued']) {
+        await expect(
+          c.query(`UPDATE simulations SET status = $2 WHERE id = $1`, [simA, badStatus])
+        ).rejects.toThrow(/Transição de status inválida/);
+      }
+
+      // Bloqueia preencher hash fora de running -> completed (ex.: permanecendo em running)
+      await expect(
+        c.query(
+          `UPDATE simulations SET deterministic_result_sha256 = $2 WHERE id = $1`,
+          [simA, HEX_B]
+        )
+      ).rejects.toThrow(/preenchimento único permitido apenas em running -> completed/);
+
+      // running -> completed (preenchendo deterministic_result_sha256, deterministic_hash_version e summary_results uma única vez)
+      const doneRes = await c.query<{ status: string; deterministic_result_sha256: string }>(
+        `UPDATE simulations
+         SET status = 'completed',
+             deterministic_result_sha256 = $2,
+             deterministic_hash_version = 'lotus-det-result-v1',
+             summary_results = '{"hits":0}'::jsonb,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING status, deterministic_result_sha256`,
+        [simA, HEX_B]
+      );
+      expect(doneRes.rows[0].status).toBe('completed');
+      expect(doneRes.rows[0].deterministic_result_sha256).toBe(HEX_B);
+
+      // Bloqueia sobrescrita posterior do hash e de parâmetros matemáticos após conclusão
+      await expect(
+        c.query(`UPDATE simulations SET deterministic_result_sha256 = $2 WHERE id = $1`, [simA, HEX_A])
+      ).rejects.toThrow(/imutáveis/);
+      await expect(
+        c.query(`UPDATE simulations SET random_seed = '99999' WHERE id = $1`, [simA])
+      ).rejects.toThrow(/Colunas imutáveis/);
+
+      // completed é terminal: rejeita completed -> planned | queued | running | failed
+      for (const badStatus of ['planned', 'queued', 'running', 'failed']) {
+        await expect(
+          c.query(`UPDATE simulations SET status = $2 WHERE id = $1`, [simA, badStatus])
+        ).rejects.toThrow(/Transição de status inválida/);
+      }
+
+      // Inserção válida de simulation_results agora que status = 'completed'
+      await c.query(
+        `INSERT INTO simulation_results (simulation_id, result_payload, result_payload_sha256, result_payload_bytes, canonicalization_version)
+         VALUES ($1, '{"final":true}'::jsonb, $2, 14, 'rfc8785-jcs-v1')`,
+        [simA, HEX_A]
+      );
+
+      // Caminho de falha via running -> failed (terminal)
+      const simBRes = await c.query<{ id: number }>(
+        `INSERT INTO simulations (
+           public_id, user_id, lottery_type_id, rule_version_id, simulation_kind, method,
+           iterations_count, random_seed, parameters, normalized_parameters, reference_date_utc,
+           cost_available, engine_execution_id, contract_version, engine_version, python_version,
+           python_implementation, rng_algorithm, rng_generator_id, reproducibility_signature,
+           reproducibility_level, status, execution_origin, duration_ms, executed_at_utc,
+           retention_expires_at
+         ) VALUES (
+           $1::uuid, $2, $3, $4, 'monte_carlo', 'monte_carlo',
+           500, '7', '{}'::jsonb, '{}'::jsonb, '2026-12-20T10:00:00Z',
+           FALSE, 'life-exec-b', '5.3.1', '1.1.0', '3.11.2',
+           'CPython', 'MT19937', 'python-random-mt19937', $5,
+           'exact', 'queued', 'receipt', 0, '2026-12-20T10:00:00Z',
+           '2027-12-20T10:00:00Z'
+         ) RETURNING id`,
+        [crypto.randomUUID(), ids.user1Id, ids.megaId, ids.ruleMegaId, HEX_A]
+      );
+      const simB = simBRes.rows[0].id;
+      await c.query(`UPDATE simulations SET status = 'running' WHERE id = $1`, [simB]);
+      await c.query(`UPDATE simulations SET status = 'failed' WHERE id = $1`, [simB]);
+
+      // failed é terminal: rejeita failed -> planned | queued | running | completed
+      for (const badStatus of ['planned', 'queued', 'running', 'completed']) {
+        await expect(
+          c.query(`UPDATE simulations SET status = $2 WHERE id = $1`, [simB, badStatus])
+        ).rejects.toThrow(/Transição de status inválida/);
+      }
+
+      // Bloqueia inserção de simulation_results em failed
+      await expect(
+        c.query(
+          `INSERT INTO simulation_results (simulation_id, result_payload, result_payload_sha256, result_payload_bytes, canonicalization_version)
+           VALUES ($1, '{"ok":false}'::jsonb, $2, 12, 'rfc8785-jcs-v1')`,
+          [simB, HEX_A]
+        )
+      ).rejects.toThrow(/Somente status=completed/);
+
+      // Caminho de falha direta via queued -> failed + exclusão lógica inválida/válida + restauração bloqueada
+      const simCRes = await c.query<{ id: number }>(
+        `INSERT INTO simulations (
+           public_id, user_id, lottery_type_id, rule_version_id, simulation_kind, method,
+           iterations_count, random_seed, parameters, normalized_parameters, reference_date_utc,
+           cost_available, engine_execution_id, contract_version, engine_version, python_version,
+           python_implementation, rng_algorithm, rng_generator_id, reproducibility_signature,
+           reproducibility_level, status, execution_origin, duration_ms, executed_at_utc,
+           retention_expires_at
+         ) VALUES (
+           $1::uuid, $2, $3, $4, 'monte_carlo', 'monte_carlo',
+           500, '9', '{}'::jsonb, '{}'::jsonb, '2026-12-20T10:00:00Z',
+           FALSE, 'life-exec-c', '5.3.1', '1.1.0', '3.11.2',
+           'CPython', 'MT19937', 'python-random-mt19937', $5,
+           'exact', 'queued', 'receipt', 0, '2026-12-20T10:00:00Z',
+           '2027-12-20T10:00:00Z'
+         ) RETURNING id`,
+        [crypto.randomUUID(), ids.user1Id, ids.megaId, ids.ruleMegaId, HEX_A]
+      );
+      const simC = simCRes.rows[0].id;
+      await c.query(`UPDATE simulations SET status = 'failed' WHERE id = $1`, [simC]);
+
+      // Exclusão lógica sem deleted_at deve falhar
+      await expect(
+        c.query(`UPDATE simulations SET status = 'deleted', deleted_at = NULL WHERE id = $1`, [simC])
+      ).rejects.toThrow(/chk_simulations_deleted_state_consistency/);
+
+      // Exclusão lógica válida
+      await c.query(
+        `UPDATE simulations SET status = 'deleted', deleted_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [simC]
+      );
+
+      // Restauração de simulação excluída deve falhar
+      await expect(
+        c.query(`UPDATE simulations SET status = 'failed', deleted_at = NULL WHERE id = $1`, [simC])
+      ).rejects.toThrow(/já excluída logicamente/);
+
+      // Inserção de resultado em simulação excluída deve falhar
+      await expect(
+        c.query(
+          `INSERT INTO simulation_results (simulation_id, result_payload, result_payload_sha256, result_payload_bytes, canonicalization_version)
+           VALUES ($1, '{"ok":false}'::jsonb, $2, 12, 'rfc8785-jcs-v1')`,
+          [simC, HEX_A]
+        )
+      ).rejects.toThrow(/excluída logicamente/);
+    } finally {
+      await c.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      c.release();
+    }
+  });
 });

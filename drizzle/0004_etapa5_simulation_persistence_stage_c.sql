@@ -215,8 +215,10 @@ BEGIN
     ALTER TABLE simulations
       ADD CONSTRAINT chk_simulations_deleted_state_consistency
       CHECK (
-        (status = 'deleted' AND deleted_at IS NOT NULL)
-        OR (status IS DISTINCT FROM 'deleted' AND deleted_at IS NULL)
+        CASE
+          WHEN status = 'deleted' THEN deleted_at IS NOT NULL
+          ELSE deleted_at IS NULL
+        END
       );
   END IF;
 

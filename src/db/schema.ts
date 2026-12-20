@@ -610,7 +610,7 @@ export const simulations = pgTable(
     ),
     check(
       'chk_simulations_deleted_state_consistency',
-      sql`(${table.status} = 'deleted' AND ${table.deletedAt} IS NOT NULL) OR (${table.status} IS DISTINCT FROM 'deleted' AND ${table.deletedAt} IS NULL)`
+      sql`CASE WHEN ${table.status} = 'deleted' THEN ${table.deletedAt} IS NOT NULL ELSE ${table.deletedAt} IS NULL END`
     ),
     check(
       'chk_simulations_no_self_parent',

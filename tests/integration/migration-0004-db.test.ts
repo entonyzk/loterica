@@ -629,6 +629,30 @@ describe('Integração PostgreSQL — Etapa 5.4 Fase 2 (Migração 0004 em 3 eta
           simId,
         ])
       ).rejects.toThrow(/estritamente imutáveis/);
+
+      // Regressão de UPDATE em chk_simulations_deleted_state_consistency (sem desabilitar triggers)
+      // 1) UPDATE de simulação ativa para status='deleted' com deleted_at NULL deve falhar
+      await expect(
+        c.query(`UPDATE simulations SET status = 'deleted', deleted_at = NULL WHERE id = $1`, [
+          simId,
+        ])
+      ).rejects.toThrow(/chk_simulations_deleted_state_consistency/);
+
+      // 2) UPDATE de simulação ativa preenchendo deleted_at sem mudar status para 'deleted' deve falhar
+      await expect(
+        c.query(`UPDATE simulations SET deleted_at = NOW() WHERE id = $1`, [simId])
+      ).rejects.toThrow(/chk_simulations_deleted_state_consistency/);
+
+      // 3) UPDATE válido de simulação ativa para status='deleted' com deleted_at preenchido deve funcionar
+      const delUpdate = await c.query<{ status: string; deleted_at: Date | null }>(
+        `UPDATE simulations
+         SET status = 'deleted', deleted_at = NOW(), updated_at = NOW()
+         WHERE id = $1
+         RETURNING status, deleted_at`,
+        [simId]
+      );
+      expect(delUpdate.rows[0]?.status).toBe('deleted');
+      expect(delUpdate.rows[0]?.deleted_at).toBeInstanceOf(Date);
     } finally {
       await c.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       c.release();

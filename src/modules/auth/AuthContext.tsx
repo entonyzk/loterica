@@ -46,25 +46,59 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const inFlightSyncRef = React.useRef<{ token: string; promise: Promise<void> } | null>(null);
+
   const syncProfileWithBackend = useCallback(async (token: string) => {
-    try {
-      const response = await fetch('/api/users/profile', {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.message || 'Falha ao sincronizar perfil com o banco de dados.');
-      }
-      const data = await response.json();
-      setProfile(data.profile ?? null);
-      setActivity(data.activitySummary ?? null);
-      setAuthError(null);
-    } catch (err) {
-      console.error('Profile sync error:', err);
-      setAuthError(err instanceof Error ? err.message : 'Erro ao sincronizar perfil.');
+    const existing = inFlightSyncRef.current;
+    if (existing && existing.token === token) {
+      return existing.promise;
     }
+
+    const runSync = async () => {
+      const maxAttempts = 3;
+      const transientStatuses = new Set([502, 503, 504]);
+
+      try {
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          const response = await fetch('/api/users/profile', {
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+
+          if (response.ok) {
+            const data = await response.json();
+            setProfile(data.profile ?? null);
+            setActivity(data.activitySummary ?? null);
+            setAuthError(null);
+            return;
+          }
+
+          if (transientStatuses.has(response.status) && attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, attempt * 800));
+            continue;
+          }
+
+          const errData = await response.json().catch(() => ({}));
+          const message =
+            typeof errData?.message === 'string' && errData.message.trim()
+              ? errData.message
+              : `Falha ao sincronizar perfil com o banco de dados (HTTP ${response.status}).`;
+          throw new Error(message);
+        }
+      } catch (err) {
+        console.error('Profile sync error:', err);
+        setAuthError(err instanceof Error ? err.message : 'Erro ao sincronizar perfil.');
+      } finally {
+        if (inFlightSyncRef.current?.token === token) {
+          inFlightSyncRef.current = null;
+        }
+      }
+    };
+
+    const promise = runSync();
+    inFlightSyncRef.current = { token, promise };
+    return promise;
   }, []);
 
   useEffect(() => {

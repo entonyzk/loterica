@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, notInArray } from 'drizzle-orm';
+import { and, eq, gt, inArray, notInArray, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   contests,
@@ -6,6 +6,7 @@ import {
   lotteryRuleVersions,
   lotteryTariffVersions,
   lotteryTypes,
+  simulations,
   specialEvents,
 } from './schema.ts';
 
@@ -490,13 +491,55 @@ export async function ensureInitialCatalogSeeded() {
       }
     }
 
+    // Identifica versões referenciadas por concursos ou simulações para preservar imutabilidade histórica (Etapa 5.4)
+    // Consulta `simulations.rule_version_id` / `tariff_version_id` apenas se a migração 0004 já tiver sido aplicada.
+    const referencedRuleRows = await db
+      .select({ ruleVersionId: contests.ruleVersionId })
+      .from(contests);
+
+    const simColsCheck = await db.execute<{ column_name: string }>(sql`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'simulations'
+        AND column_name IN ('rule_version_id', 'tariff_version_id')
+    `);
+    const existingSimCols = new Set(simColsCheck.rows.map((r) => r.column_name));
+    const hasRuleVersionCol = existingSimCols.has('rule_version_id');
+    const hasTariffVersionCol = existingSimCols.has('tariff_version_id');
+
+    const simulationReferencedRuleIds = new Set<number>();
+    const simulationReferencedTariffIds = new Set<number>();
+
+    if (hasRuleVersionCol) {
+      const ruleRefs = await db
+        .select({ ruleVersionId: simulations.ruleVersionId })
+        .from(simulations);
+      for (const row of ruleRefs) {
+        if (row.ruleVersionId !== null) {
+          simulationReferencedRuleIds.add(row.ruleVersionId);
+        }
+      }
+    }
+
+    if (hasTariffVersionCol) {
+      const tariffRefs = await db
+        .select({ tariffVersionId: simulations.tariffVersionId })
+        .from(simulations);
+      for (const row of tariffRefs) {
+        if (row.tariffVersionId !== null) {
+          simulationReferencedTariffIds.add(row.tariffVersionId);
+        }
+      }
+    }
+
     // Garante versões estritamente estruturais de Mega-Sena e Lotofácil (sem campos tarifários)
     for (const rule of VERIFIED_RULE_VERSIONS_SEED) {
       const lotteryRow = codeToRow.get(rule.lotteryCode);
       if (!lotteryRow) continue;
 
       const existingRule = await db
-        .select({ id: lotteryRuleVersions.id })
+        .select({ id: lotteryRuleVersions.id, isLocked: lotteryRuleVersions.isLocked })
         .from(lotteryRuleVersions)
         .where(
           and(
@@ -528,7 +571,10 @@ export async function ensureInitialCatalogSeeded() {
             isLocked: rule.isLocked,
           })
           .onConflictDoNothing();
-      } else {
+      } else if (
+        !existingRule[0].isLocked &&
+        !simulationReferencedRuleIds.has(existingRule[0].id)
+      ) {
         await db
           .update(lotteryRuleVersions)
           .set({
@@ -545,19 +591,21 @@ export async function ensureInitialCatalogSeeded() {
             validTo: rule.validTo,
             officialSource: rule.officialSource,
             isVerified: rule.isVerified,
-            isLocked: rule.isLocked,
+            isLocked: existingRule[0].isLocked || rule.isLocked,
           })
           .where(eq(lotteryRuleVersions.id, existingRule[0].id));
       }
     }
 
-    // Remove versões redundantes (v3/v4 de antiga divisão por tarifa) caso nenhum concurso as referencie
-    const referencedRuleRows = await db
-      .select({ ruleVersionId: contests.ruleVersionId })
-      .from(contests);
-    const referencedRuleIds = referencedRuleRows
-      .map((r) => r.ruleVersionId)
-      .filter((id): id is number => id !== null);
+    // Remove versões redundantes (v3/v4 de antiga divisão por tarifa) caso nenhum concurso ou simulação as referencie
+    const referencedRuleIds = Array.from(
+      new Set([
+        ...referencedRuleRows
+          .map((r) => r.ruleVersionId)
+          .filter((id): id is number => id !== null),
+        ...simulationReferencedRuleIds,
+      ])
+    );
 
     for (const code of ['mega-sena', 'lotofacil'] as const) {
       const lotteryRow = codeToRow.get(code);
@@ -604,7 +652,7 @@ export async function ensureInitialCatalogSeeded() {
             notes: tariff.notes,
           })
           .onConflictDoNothing();
-      } else {
+      } else if (!simulationReferencedTariffIds.has(existingTariff[0].id)) {
         await db
           .update(lotteryTariffVersions)
           .set({

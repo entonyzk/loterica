@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -11,6 +12,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from 'drizzle-orm/pg-core';
 
 /**
@@ -88,6 +90,7 @@ export const lotteryRuleVersions = pgTable(
   },
   (table) => [
     uniqueIndex('uq_lottery_rule_version').on(table.lotteryTypeId, table.versionNumber),
+    uniqueIndex('uq_lottery_rule_id_type').on(table.id, table.lotteryTypeId),
     index('idx_rule_versions_validity').on(table.lotteryTypeId, table.validFrom, table.validTo),
     check('chk_rule_version_positive', sql`${table.versionNumber} >= 1`),
     check(
@@ -131,6 +134,7 @@ export const lotteryTariffVersions = pgTable(
   },
   (table) => [
     uniqueIndex('uq_lottery_tariff_version').on(table.lotteryTypeId, table.versionNumber),
+    uniqueIndex('uq_lottery_tariff_id_type').on(table.id, table.lotteryTypeId),
     index('idx_tariff_versions_validity').on(table.lotteryTypeId, table.validFrom, table.validTo),
     check('chk_tariff_version_positive', sql`${table.versionNumber} >= 1`),
     check(
@@ -494,30 +498,228 @@ export const analysisHistory = pgTable(
 
 /**
  * 10. SIMULATIONS
- * Simulações Monte Carlo / combinatórias com semente aleatória explícita para reprodutibilidade.
+ * Simulações Monte Carlo, comparadores e cenários com rastreabilidade completa,
+ * reprodutibilidade determinística, integridade referencial composta por modalidade,
+ * retenção em dois estágios e vínculo opcional para simulações derivadas.
+ *
+ * NOTA: `rule_version_number` NÃO é duplicado nesta tabela — é obtido exclusivamente via
+ * `simulations.rule_version_id -> lottery_rule_versions.id -> lottery_rule_versions.version_number`.
  */
 export const simulations = pgTable(
   'simulations',
   {
     id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull(),
     userId: integer('user_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
     lotteryTypeId: integer('lottery_type_id')
       .references(() => lotteryTypes.id, { onDelete: 'restrict' })
       .notNull(),
+    ruleVersionId: integer('rule_version_id'),
+    tariffVersionId: integer('tariff_version_id'),
+    parentSimulationId: integer('parent_simulation_id'),
+    simulationKind: text('simulation_kind').notNull().default('legacy_unknown'), // 'monte_carlo' | 'compare' | 'scenario_lab' | 'legacy_unknown'
     method: text('method').notNull(),
+    title: text('title'),
+    notes: text('notes'),
     iterationsCount: integer('iterations_count').notNull(),
-    parameters: jsonb('parameters').notNull(),
     randomSeed: text('random_seed').notNull(),
-    status: text('status').notNull().default('planned'), // 'planned' | 'queued' | 'running' | 'completed' | 'failed'
+    derivedSeeds: jsonb('derived_seeds'),
+    parameters: jsonb('parameters').notNull(),
+    normalizedParameters: jsonb('normalized_parameters'),
+    referenceDateUtc: timestamp('reference_date_utc', { withTimezone: true }),
+    costAvailable: boolean('cost_available'),
+    tariffSnapshot: jsonb('tariff_snapshot'),
+    engineExecutionId: text('engine_execution_id'),
+    contractVersion: text('contract_version'),
+    engineVersion: text('engine_version'),
+    scenarioLabVersion: text('scenario_lab_version'),
+    pythonVersion: text('python_version'),
+    pythonImplementation: text('python_implementation'),
+    rngAlgorithm: text('rng_algorithm'),
+    rngGeneratorId: text('rng_generator_id'),
+    reproducibilitySignature: text('reproducibility_signature'),
+    reproducibilityLevel: text('reproducibility_level').notNull().default('unavailable'), // 'exact' | 'limited' | 'unavailable'
+    deterministicResultSha256: text('deterministic_result_sha256'),
+    deterministicHashVersion: text('deterministic_hash_version'),
+    status: text('status').notNull().default('planned'), // 'planned' | 'queued' | 'running' | 'completed' | 'failed' | 'deleted'
     summaryResults: jsonb('summary_results'),
+    executionOrigin: text('execution_origin').notNull().default('legacy'), // 'legacy' | 'receipt' | 'reexecute'
+    durationMs: integer('duration_ms'),
+    executedAtUtc: timestamp('executed_at_utc', { withTimezone: true }),
+    retentionExpiresAt: timestamp('retention_expires_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_simulations_public_id').on(table.publicId),
+    uniqueIndex('uq_simulations_user_engine_exec')
+      .on(table.userId, table.engineExecutionId)
+      .where(sql`${table.engineExecutionId} IS NOT NULL`),
+    index('idx_simulations_user').on(table.userId, table.createdAt),
+    index('idx_simulations_user_active')
+      .on(table.userId, table.createdAt, table.id)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('idx_simulations_status').on(table.status),
+    index('idx_simulations_parent_id')
+      .on(table.parentSimulationId)
+      .where(sql`${table.parentSimulationId} IS NOT NULL`),
+    index('idx_simulations_retention_soft_delete')
+      .on(table.retentionExpiresAt, table.id)
+      .where(
+        sql`${table.deletedAt} IS NULL AND ${table.status} <> 'deleted' AND ${table.retentionExpiresAt} IS NOT NULL`
+      ),
+    index('idx_simulations_purge_eligible')
+      .on(table.deletedAt, table.id)
+      .where(sql`${table.status} = 'deleted' AND ${table.deletedAt} IS NOT NULL`),
+    index('idx_simulations_rule_version').on(table.ruleVersionId),
+    index('idx_simulations_tariff_version').on(table.tariffVersionId),
+    foreignKey({
+      name: 'fk_simulations_rule_version_same_lottery',
+      columns: [table.ruleVersionId, table.lotteryTypeId],
+      foreignColumns: [lotteryRuleVersions.id, lotteryRuleVersions.lotteryTypeId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'fk_simulations_tariff_version_same_lottery',
+      columns: [table.tariffVersionId, table.lotteryTypeId],
+      foreignColumns: [lotteryTariffVersions.id, lotteryTariffVersions.lotteryTypeId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'fk_simulations_parent_simulation',
+      columns: [table.parentSimulationId],
+      foreignColumns: [table.id],
+    }).onDelete('set null'),
+    check('chk_simulations_iterations_positive', sql`${table.iterationsCount} >= 1`),
+    check(
+      'chk_simulations_simulation_kind',
+      sql`${table.simulationKind} IN ('monte_carlo', 'compare', 'scenario_lab', 'legacy_unknown')`
+    ),
+    check(
+      'chk_simulations_execution_origin',
+      sql`${table.executionOrigin} IN ('legacy', 'receipt', 'reexecute')`
+    ),
+    check(
+      'chk_simulations_reproducibility_level',
+      sql`${table.reproducibilityLevel} IN ('exact', 'limited', 'unavailable')`
+    ),
+    check(
+      'chk_simulations_status',
+      sql`${table.status} IN ('planned', 'queued', 'running', 'completed', 'failed', 'deleted')`
+    ),
+    check(
+      'chk_simulations_deleted_state_consistency',
+      sql`(${table.status} = 'deleted' AND ${table.deletedAt} IS NOT NULL) OR (${table.status} IS DISTINCT FROM 'deleted' AND ${table.deletedAt} IS NULL)`
+    ),
+    check(
+      'chk_simulations_no_self_parent',
+      sql`${table.parentSimulationId} IS NULL OR ${table.parentSimulationId} <> ${table.id}`
+    ),
+    check(
+      'chk_simulations_new_core_required',
+      sql`${table.executionOrigin} = 'legacy' OR (
+        ${table.executionOrigin} IN ('receipt', 'reexecute')
+        AND ${table.simulationKind} IN ('monte_carlo', 'compare', 'scenario_lab')
+        AND ${table.ruleVersionId} IS NOT NULL
+        AND ${table.normalizedParameters} IS NOT NULL
+        AND ${table.referenceDateUtc} IS NOT NULL
+        AND ${table.costAvailable} IS NOT NULL
+        AND ${table.engineExecutionId} IS NOT NULL AND btrim(${table.engineExecutionId}) <> ''
+        AND ${table.contractVersion} IS NOT NULL AND btrim(${table.contractVersion}) <> ''
+        AND ${table.engineVersion} IS NOT NULL AND btrim(${table.engineVersion}) <> ''
+        AND ${table.pythonVersion} IS NOT NULL AND btrim(${table.pythonVersion}) <> ''
+        AND ${table.pythonImplementation} IS NOT NULL AND btrim(${table.pythonImplementation}) <> ''
+        AND ${table.rngAlgorithm} IS NOT NULL AND btrim(${table.rngAlgorithm}) <> ''
+        AND ${table.rngGeneratorId} IS NOT NULL AND btrim(${table.rngGeneratorId}) <> ''
+        AND ${table.reproducibilitySignature} IS NOT NULL AND ${table.reproducibilitySignature} ~ '^[0-9a-f]{64}$'
+        AND ${table.durationMs} IS NOT NULL AND ${table.durationMs} >= 0
+        AND ${table.executedAtUtc} IS NOT NULL
+        AND ${table.retentionExpiresAt} IS NOT NULL AND ${table.retentionExpiresAt} >= ${table.executedAtUtc}
+      )`
+    ),
+    check(
+      'chk_simulations_new_tariff_required',
+      sql`${table.executionOrigin} = 'legacy' OR (
+        ${table.executionOrigin} IN ('receipt', 'reexecute')
+        AND (
+          ${table.simulationKind} IS DISTINCT FROM 'scenario_lab'
+          OR ${table.costAvailable} IS DISTINCT FROM true
+          OR (
+            ${table.tariffVersionId} IS NOT NULL
+            AND ${table.tariffSnapshot} IS NOT NULL
+            AND jsonb_typeof(${table.tariffSnapshot}) = 'object'
+          )
+        )
+      )`
+    ),
+    check(
+      'chk_simulations_new_scenario_lab_ver',
+      sql`${table.executionOrigin} = 'legacy' OR (
+        ${table.executionOrigin} IN ('receipt', 'reexecute')
+        AND (
+          ${table.simulationKind} IS DISTINCT FROM 'scenario_lab'
+          OR (
+            ${table.scenarioLabVersion} IS NOT NULL
+            AND btrim(${table.scenarioLabVersion}) <> ''
+          )
+        )
+      )`
+    ),
+    check(
+      'chk_simulations_new_completed_det_hash',
+      sql`${table.executionOrigin} = 'legacy' OR (
+        ${table.executionOrigin} IN ('receipt', 'reexecute')
+        AND (
+          ${table.status} IS DISTINCT FROM 'completed'
+          OR (
+            ${table.deterministicResultSha256} IS NOT NULL
+            AND ${table.deterministicResultSha256} ~ '^[0-9a-f]{64}$'
+            AND ${table.deterministicHashVersion} IS NOT NULL
+            AND btrim(${table.deterministicHashVersion}) <> ''
+          )
+        )
+      )`
+    ),
+  ]
+);
+
+/**
+ * 10B. SIMULATION_RESULTS
+ * Payload completo e imutável de resultados em relacionamento estrito 1:1 com `simulations`.
+ * Separado para preservar desempenho de listagens e auditoria criptográfica RFC 8785 (JCS).
+ */
+export const simulationResults = pgTable(
+  'simulation_results',
+  {
+    id: serial('id').primaryKey(),
+    simulationId: integer('simulation_id')
+      .references(() => simulations.id, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    resultPayload: jsonb('result_payload').notNull(),
+    resultPayloadSha256: text('result_payload_sha256').notNull(),
+    resultPayloadBytes: integer('result_payload_bytes').notNull(),
+    canonicalizationVersion: text('canonicalization_version').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
-    index('idx_simulations_user').on(table.userId, table.createdAt),
-    index('idx_simulations_status').on(table.status),
-    check('chk_simulations_iterations_positive', sql`${table.iterationsCount} >= 1`),
+    check(
+      'chk_simulation_results_payload_object',
+      sql`jsonb_typeof(${table.resultPayload}) = 'object'`
+    ),
+    check(
+      'chk_simulation_results_sha256_format',
+      sql`${table.resultPayloadSha256} ~ '^[0-9a-f]{64}$'`
+    ),
+    check(
+      'chk_simulation_results_bytes_range',
+      sql`${table.resultPayloadBytes} > 0 AND ${table.resultPayloadBytes} <= 2097152`
+    ),
+    check(
+      'chk_simulation_results_canon_version',
+      sql`btrim(${table.canonicalizationVersion}) <> ''`
+    ),
   ]
 );
 
@@ -646,12 +848,52 @@ export const lotteryRuleVersionsRelations = relations(lotteryRuleVersions, ({ on
     references: [lotteryTypes.id],
   }),
   contests: many(contests),
+  simulations: many(simulations),
 }));
 
-export const lotteryTariffVersionsRelations = relations(lotteryTariffVersions, ({ one }) => ({
+export const lotteryTariffVersionsRelations = relations(lotteryTariffVersions, ({ one, many }) => ({
   lotteryType: one(lotteryTypes, {
     fields: [lotteryTariffVersions.lotteryTypeId],
     references: [lotteryTypes.id],
+  }),
+  simulations: many(simulations),
+}));
+
+export const simulationsRelations = relations(simulations, ({ one, many }) => ({
+  user: one(users, {
+    fields: [simulations.userId],
+    references: [users.id],
+  }),
+  lotteryType: one(lotteryTypes, {
+    fields: [simulations.lotteryTypeId],
+    references: [lotteryTypes.id],
+  }),
+  ruleVersion: one(lotteryRuleVersions, {
+    fields: [simulations.ruleVersionId],
+    references: [lotteryRuleVersions.id],
+  }),
+  tariffVersion: one(lotteryTariffVersions, {
+    fields: [simulations.tariffVersionId],
+    references: [lotteryTariffVersions.id],
+  }),
+  parentSimulation: one(simulations, {
+    fields: [simulations.parentSimulationId],
+    references: [simulations.id],
+    relationName: 'simulation_lineage',
+  }),
+  derivedSimulations: many(simulations, {
+    relationName: 'simulation_lineage',
+  }),
+  result: one(simulationResults, {
+    fields: [simulations.id],
+    references: [simulationResults.simulationId],
+  }),
+}));
+
+export const simulationResultsRelations = relations(simulationResults, ({ one }) => ({
+  simulation: one(simulations, {
+    fields: [simulationResults.simulationId],
+    references: [simulations.id],
   }),
 }));
 

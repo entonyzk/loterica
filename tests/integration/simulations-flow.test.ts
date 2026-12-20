@@ -132,11 +132,15 @@ function buildControlledPythonResponse(path: string, payload: Record<string, unk
       same_draw_stream_for_comparison: !independent,
       comparison_methodology: independent ? 'independent_streams' : 'shared_paired_draw_stream',
       seed_derivation_method: independent ? 'sha256_domain_separation' : 'shared_base_seed',
-      derived_seeds: configs.map((c, idx) => ({
-        name: c.name,
-        seed_used: independent ? String(BigInt(seed) - BigInt(idx + 1)) : seed,
-        seed_domain: independent ? `lotus:mc:${idx}` : null,
-      })),
+      derived_seeds: independent
+        ? configs.map((c, idx) => ({
+            config_index: idx,
+            name: c.name,
+            derived_seed: String(BigInt(seed) - BigInt(idx + 1)),
+            derivation_method: 'sha256_domain_separation',
+            domain: `lotus:mc:${idx}`,
+          }))
+        : [],
       executed_at_utc: '2025-08-01T00:00:00+00:00',
       engine_version: '1.1.0',
       python_version: '3.11.2',

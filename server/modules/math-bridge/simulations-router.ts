@@ -24,6 +24,13 @@ import {
   requestPythonScenarioCompare,
   validateSimulationBetsAgainstModality,
 } from './simulations-client.ts';
+import {
+  type SimulationExecutionReceiptStore,
+  buildCompareReceipt,
+  buildMonteCarloReceipt,
+  buildScenarioLabReceipt,
+  defaultSimulationReceiptStore,
+} from '../simulation-persistence/receipt-store.ts';
 
 export const MAX_GLOBAL_CONCURRENT_SIMULATIONS = 4;
 export const MAX_USER_CONCURRENT_SIMULATIONS = 1;
@@ -125,7 +132,8 @@ function handleSimulationError(error: unknown, res: Response, routeLabel: string
 
 export function createSimulationRouters(
   repository: ModalityRuleRepository = postgresModalityRuleRepository,
-  concurrencyGuard: SimulationConcurrencyGuard = defaultSimulationConcurrencyGuard
+  concurrencyGuard: SimulationConcurrencyGuard = defaultSimulationConcurrencyGuard,
+  receiptStore: SimulationExecutionReceiptStore = defaultSimulationReceiptStore
 ) {
   const simulationsRouter = Router();
   const scenariosRouter = Router();
@@ -188,6 +196,23 @@ export function createSimulationRouters(
           modality,
           input: payload,
         });
+        if (req.dbUser?.id) {
+          try {
+            const { seedText: _seedText, modalityContext: _modalityContext, ...pythonPayload } =
+              result;
+            receiptStore.record(
+              buildMonteCarloReceipt({
+                userId: req.dbUser.id,
+                uid,
+                modality,
+                input: payload,
+                response: pythonPayload,
+              })
+            );
+          } catch (receiptErr) {
+            console.error('[simulations-router] Failed to record monte-carlo receipt:', receiptErr);
+          }
+        }
         return res.json(result);
       } catch (error) {
         return handleSimulationError(error, res, '/api/simulations/monte-carlo');
@@ -251,6 +276,23 @@ export function createSimulationRouters(
           modality,
           input: payload,
         });
+        if (req.dbUser?.id) {
+          try {
+            const { seedText: _seedText, modalityContext: _modalityContext, ...pythonPayload } =
+              result;
+            receiptStore.record(
+              buildCompareReceipt({
+                userId: req.dbUser.id,
+                uid,
+                modality,
+                input: payload,
+                response: pythonPayload,
+              })
+            );
+          } catch (receiptErr) {
+            console.error('[simulations-router] Failed to record compare receipt:', receiptErr);
+          }
+        }
         return res.json(result);
       } catch (error) {
         return handleSimulationError(error, res, '/api/simulations/compare');
@@ -316,6 +358,23 @@ export function createSimulationRouters(
           input: payload,
           tariffRecords: modality.tariffRecords,
         });
+        if (req.dbUser?.id) {
+          try {
+            const { seedText: _seedText, modalityContext: _modalityContext, ...pythonPayload } =
+              result;
+            receiptStore.record(
+              buildScenarioLabReceipt({
+                userId: req.dbUser.id,
+                uid,
+                modality,
+                input: payload,
+                response: pythonPayload,
+              })
+            );
+          } catch (receiptErr) {
+            console.error('[simulations-router] Failed to record scenario_lab receipt:', receiptErr);
+          }
+        }
         return res.json(result);
       } catch (error) {
         return handleSimulationError(error, res, '/api/scenarios/compare');

@@ -1,10 +1,11 @@
-import { count, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
 import { analysisHistory, lotteryTypes, simulations, userBets, users } from '../../../src/db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/validate.ts';
+import { activeSimulationPredicate } from '../simulation-persistence/retention-policy.ts';
 
 export const usersRouter = Router();
 
@@ -37,9 +38,22 @@ usersRouter.get('/profile', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
+    const columnCheckRows = await db.execute<{ col_count: string }>(sql`
+      SELECT count(*)::text AS col_count
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'simulations'
+        AND column_name IN ('deleted_at', 'retention_expires_at')
+    `);
+    const hasRetentionColumns = Number(columnCheckRows.rows?.[0]?.col_count ?? 0) === 2;
+
+    const simulationsWhere = hasRetentionColumns
+      ? and(eq(simulations.userId, dbUser.id), activeSimulationPredicate())
+      : eq(simulations.userId, dbUser.id);
+
     const [analysesCountRows, simulationsCountRows, betsCountRows] = await Promise.all([
       db.select({ value: count() }).from(analysisHistory).where(eq(analysisHistory.userId, dbUser.id)),
-      db.select({ value: count() }).from(simulations).where(eq(simulations.userId, dbUser.id)),
+      db.select({ value: count() }).from(simulations).where(simulationsWhere),
       db.select({ value: count() }).from(userBets).where(eq(userBets.userId, dbUser.id)),
     ]);
 

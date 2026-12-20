@@ -498,6 +498,267 @@ function projectV1(
   };
 }
 
+export const DETERMINISTIC_HASH_VERSION_V2 = 'lotus-det-result-v2';
+
+function projectCompactCompareEntryV2(raw: unknown, rootPath: string): Record<string, unknown> {
+  const item = assertObject(raw, rootPath);
+  const configuration = assertStrictJsonTree(
+    assertObject(assertRequiredKey(item, 'configuration', rootPath), `${rootPath}.configuration`),
+    `${rootPath}.configuration`
+  );
+  return {
+    configuration,
+    seed_used: assertDecimalString(item.seed_used, `${rootPath}.seed_used`),
+    seed_derivation_method: assertNonEmptyString(
+      item.seed_derivation_method,
+      `${rootPath}.seed_derivation_method`
+    ),
+    seed_domain:
+      item.seed_domain === undefined || item.seed_domain === null
+        ? null
+        : assertNonEmptyString(item.seed_domain, `${rootPath}.seed_domain`),
+    reproducibility_signature: assertSha256Hex(
+      item.reproducibility_signature,
+      `${rootPath}.reproducibility_signature`
+    ),
+    hit_statistics: assertStrictJsonTree(
+      assertObject(assertRequiredKey(item, 'hit_statistics', rootPath), `${rootPath}.hit_statistics`),
+      `${rootPath}.hit_statistics`
+    ),
+    hit_distribution: assertStrictJsonTree(
+      assertArray(
+        assertRequiredKey(item, 'hit_distribution', rootPath),
+        `${rootPath}.hit_distribution`
+      ),
+      `${rootPath}.hit_distribution`
+    ),
+    theoretical_comparison: assertStrictJsonTree(
+      assertObject(
+        assertRequiredKey(item, 'theoretical_comparison', rootPath),
+        `${rootPath}.theoretical_comparison`
+      ),
+      `${rootPath}.theoretical_comparison`
+    ),
+    convergence_summary:
+      item.convergence_summary === undefined || item.convergence_summary === null
+        ? null
+        : assertStrictJsonTree(
+            assertObject(item.convergence_summary, `${rootPath}.convergence_summary`),
+            `${rootPath}.convergence_summary`
+          ),
+  };
+}
+
+function projectCompactScenarioItemV2(raw: unknown, rootPath: string): Record<string, unknown> {
+  const item = assertObject(raw, rootPath);
+  return {
+    name: assertNonEmptyString(item.name, `${rootPath}.name`),
+    lottery_code: assertNonEmptyString(item.lottery_code, `${rootPath}.lottery_code`),
+    chosen_count: assertFinitePositiveInt(item.chosen_count, `${rootPath}.chosen_count`),
+    reference_bet: projectNullableTree(item, 'reference_bet', rootPath),
+    reference_bet_mode: assertNonEmptyString(
+      item.reference_bet_mode,
+      `${rootPath}.reference_bet_mode`
+    ),
+    equivalent_simple_combinations:
+      typeof item.equivalent_simple_combinations === 'number' &&
+      Number.isInteger(item.equivalent_simple_combinations) &&
+      item.equivalent_simple_combinations >= 0
+        ? item.equivalent_simple_combinations
+        : (() => {
+            throw new DeterministicProjectionError(
+              'INVALID_INTEGER',
+              `"${rootPath}.equivalent_simple_combinations" deve ser inteiro não negativo.`
+            );
+          })(),
+    seed_used: assertDecimalString(item.seed_used, `${rootPath}.seed_used`),
+    seed_derivation_method: assertNonEmptyString(
+      item.seed_derivation_method,
+      `${rootPath}.seed_derivation_method`
+    ),
+    seed_domain:
+      item.seed_domain === undefined || item.seed_domain === null
+        ? null
+        : assertNonEmptyString(item.seed_domain, `${rootPath}.seed_domain`),
+    reproducibility_signature: assertSha256Hex(
+      item.reproducibility_signature,
+      `${rootPath}.reproducibility_signature`
+    ),
+    hit_statistics: assertStrictJsonTree(
+      assertObject(assertRequiredKey(item, 'hit_statistics', rootPath), `${rootPath}.hit_statistics`),
+      `${rootPath}.hit_statistics`
+    ),
+    hit_distribution: assertStrictJsonTree(
+      assertArray(
+        assertRequiredKey(item, 'hit_distribution', rootPath),
+        `${rootPath}.hit_distribution`
+      ),
+      `${rootPath}.hit_distribution`
+    ),
+    theoretical_comparison: assertStrictJsonTree(
+      assertObject(
+        assertRequiredKey(item, 'theoretical_comparison', rootPath),
+        `${rootPath}.theoretical_comparison`
+      ),
+      `${rootPath}.theoretical_comparison`
+    ),
+    combinatorial_coverage: assertStrictJsonTree(
+      assertObject(
+        assertRequiredKey(item, 'combinatorial_coverage', rootPath),
+        `${rootPath}.combinatorial_coverage`
+      ),
+      `${rootPath}.combinatorial_coverage`
+    ),
+    cost_analysis: assertStrictJsonTree(
+      assertObject(assertRequiredKey(item, 'cost_analysis', rootPath), `${rootPath}.cost_analysis`),
+      `${rootPath}.cost_analysis`
+    ),
+  };
+}
+
+function projectV2(
+  simulationKind: DeterministicSimulationKind,
+  payload: unknown
+): Record<string, unknown> {
+  if (simulationKind === 'monte_carlo') {
+    return projectV1('monte_carlo', payload);
+  }
+
+  if (simulationKind === 'compare') {
+    const obj = assertObject(payload, '$');
+    const configurationsRaw = assertArray(
+      assertRequiredKey(obj, 'configurations', '$'),
+      '$.configurations'
+    );
+    if (configurationsRaw.length === 0) {
+      throw new DeterministicProjectionError(
+        'EMPTY_CONFIGURATIONS',
+        'compare exige ao menos uma configuração em "configurations".'
+      );
+    }
+    const configurations = configurationsRaw.map((entry, idx) =>
+      projectCompactCompareEntryV2(entry, `$.configurations[${idx}]`)
+    );
+
+    return {
+      schema_version: DETERMINISTIC_HASH_VERSION_V2,
+      simulation_kind: 'compare',
+      lottery_code: assertNonEmptyString(obj.lottery_code, '$.lottery_code'),
+      num_simulations: assertFinitePositiveInt(obj.num_simulations, '$.num_simulations'),
+      batch_size: assertFinitePositiveInt(obj.batch_size, '$.batch_size'),
+      seed: assertDecimalString(obj.seed, '$.seed'),
+      same_draw_stream_for_comparison: assertBoolean(
+        obj.same_draw_stream_for_comparison,
+        '$.same_draw_stream_for_comparison'
+      ),
+      comparison_methodology: assertNonEmptyString(
+        obj.comparison_methodology,
+        '$.comparison_methodology'
+      ),
+      seed_derivation_method: assertNonEmptyString(
+        obj.seed_derivation_method,
+        '$.seed_derivation_method'
+      ),
+      derived_seeds: projectDerivedSeeds(
+        assertRequiredKey(obj, 'derived_seeds', '$'),
+        '$.derived_seeds'
+      ),
+      engine_version: assertNonEmptyString(obj.engine_version, '$.engine_version'),
+      python_version: assertNonEmptyString(obj.python_version, '$.python_version'),
+      python_implementation: assertNonEmptyString(
+        obj.python_implementation,
+        '$.python_implementation'
+      ),
+      rng_algorithm: assertNonEmptyString(obj.rng_algorithm, '$.rng_algorithm'),
+      rng_generator_id: assertNonEmptyString(obj.rng_generator_id, '$.rng_generator_id'),
+      configurations,
+    };
+  }
+
+  // scenario_lab (Etapa 5.3 compact real contract)
+  const obj = assertObject(payload, '$');
+  const individualResultsRaw = assertArray(
+    assertRequiredKey(obj, 'individual_results', '$'),
+    '$.individual_results'
+  );
+  if (individualResultsRaw.length === 0) {
+    throw new DeterministicProjectionError(
+      'EMPTY_INDIVIDUAL_RESULTS',
+      'scenario_lab exige ao menos um item em "individual_results".'
+    );
+  }
+  const individualResults = individualResultsRaw.map((entry, idx) =>
+    projectCompactScenarioItemV2(entry, `$.individual_results[${idx}]`)
+  );
+
+  return {
+    schema_version: DETERMINISTIC_HASH_VERSION_V2,
+    simulation_kind: 'scenario_lab',
+    lottery_code: assertNonEmptyString(obj.lottery_code, '$.lottery_code'),
+    num_simulations: assertFinitePositiveInt(obj.num_simulations, '$.num_simulations'),
+    batch_size: assertFinitePositiveInt(obj.batch_size, '$.batch_size'),
+    base_seed: assertDecimalString(obj.base_seed, '$.base_seed'),
+    derived_seeds: projectDerivedSeeds(
+      assertRequiredKey(obj, 'derived_seeds', '$'),
+      '$.derived_seeds'
+    ),
+    comparison_methodology: assertNonEmptyString(
+      obj.comparison_methodology,
+      '$.comparison_methodology'
+    ),
+    same_draw_stream_for_comparison: assertBoolean(
+      obj.same_draw_stream_for_comparison,
+      '$.same_draw_stream_for_comparison'
+    ),
+    seed_derivation_method: assertNonEmptyString(
+      obj.seed_derivation_method,
+      '$.seed_derivation_method'
+    ),
+    engine_version: assertNonEmptyString(obj.engine_version, '$.engine_version'),
+    scenario_lab_version: assertNonEmptyString(
+      obj.scenario_lab_version,
+      '$.scenario_lab_version'
+    ),
+    python_version: assertNonEmptyString(obj.python_version, '$.python_version'),
+    python_implementation: assertNonEmptyString(
+      obj.python_implementation,
+      '$.python_implementation'
+    ),
+    rng_algorithm: assertNonEmptyString(obj.rng_algorithm, '$.rng_algorithm'),
+    rng_generator_id: assertNonEmptyString(obj.rng_generator_id, '$.rng_generator_id'),
+    reproducibility_signature: assertSha256Hex(
+      obj.reproducibility_signature,
+      '$.reproducibility_signature'
+    ),
+    individual_results: individualResults,
+    coverage_analysis: assertStrictJsonTree(
+      assertObject(
+        assertRequiredKey(obj, 'coverage_analysis', '$'),
+        '$.coverage_analysis'
+      ),
+      '$.coverage_analysis'
+    ),
+    overlap_analysis: assertStrictJsonTree(
+      assertObject(
+        assertRequiredKey(obj, 'overlap_analysis', '$'),
+        '$.overlap_analysis'
+      ),
+      '$.overlap_analysis'
+    ),
+    cost_analysis: assertStrictJsonTree(
+      assertObject(assertRequiredKey(obj, 'cost_analysis', '$'), '$.cost_analysis'),
+      '$.cost_analysis'
+    ),
+    theoretical_and_simulated_comparison: assertStrictJsonTree(
+      assertArray(
+        assertRequiredKey(obj, 'theoretical_and_simulated_comparison', '$'),
+        '$.theoretical_and_simulated_comparison'
+      ),
+      '$.theoretical_and_simulated_comparison'
+    ),
+  };
+}
+
 type ProjectorFn = (
   simulationKind: DeterministicSimulationKind,
   payload: unknown
@@ -505,10 +766,35 @@ type ProjectorFn = (
 
 const PROJECTOR_REGISTRY: Record<string, ProjectorFn> = {
   [DETERMINISTIC_HASH_VERSION_V1]: projectV1,
+  [DETERMINISTIC_HASH_VERSION_V2]: projectV2,
 };
 
 export function isSupportedProjectionVersion(version: string): boolean {
   return Object.prototype.hasOwnProperty.call(PROJECTOR_REGISTRY, version);
+}
+
+/**
+ * Seleciona a versão de projeção compatível com o contrato real do payload:
+ * - `monte_carlo`: sempre `lotus-det-result-v1`
+ * - `compare` / `scenario_lab`: `lotus-det-result-v1` se itens contêm `metadata` completo,
+ *   caso contrário `lotus-det-result-v2` (contrato compacto real Etapa 5.3).
+ */
+export function resolveProjectionVersionForPayload(
+  simulationKind: DeterministicSimulationKind,
+  payload: unknown
+): string {
+  if (simulationKind === 'monte_carlo') {
+    return DETERMINISTIC_HASH_VERSION_V1;
+  }
+  if (!isPlainObject(payload)) {
+    return DETERMINISTIC_HASH_VERSION_V2;
+  }
+  const items =
+    simulationKind === 'compare' ? payload.configurations : payload.individual_results;
+  if (Array.isArray(items) && items.length > 0 && isPlainObject(items[0]) && isPlainObject(items[0].metadata)) {
+    return DETERMINISTIC_HASH_VERSION_V1;
+  }
+  return DETERMINISTIC_HASH_VERSION_V2;
 }
 
 export function computeDeterministicResultDigest(

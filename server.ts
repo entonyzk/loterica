@@ -24,6 +24,7 @@ import {
   scenariosRouter,
   simulationsRouter,
 } from './server/modules/math-bridge/simulations-router.ts';
+import { simulationsHistoryRouter } from './server/modules/simulation-persistence/history-router.ts';
 import { statisticsRouter } from './server/modules/statistics/router.ts';
 import { usersRouter } from './server/modules/users/router.ts';
 import { buildOpenApiSpec } from './server/openapi.ts';
@@ -44,10 +45,14 @@ export function createApp() {
   app.use(cors(buildCorsOptionsDelegate(isProd)));
 
   const ingestionJsonParser = express.json({ limit: '8mb' });
+  const simulationHistoryJsonParser = express.json({ limit: '3mb' });
   const defaultJsonParser = express.json({ limit: '256kb' });
   app.use((req, res, next) => {
     if (req.path.startsWith('/api/admin/ingestion')) {
       return ingestionJsonParser(req, res, next);
+    }
+    if (req.path.startsWith('/api/simulations/history')) {
+      return simulationHistoryJsonParser(req, res, next);
     }
     return defaultJsonParser(req, res, next);
   });
@@ -134,6 +139,9 @@ export function createApp() {
       'Motor unificado de simulações e backtesting planejado para a Etapa 5.'
     )
   );
+
+  // --- Rotas da Etapa 5.4 Fase 3: Histórico Persistente de Simulações ---
+  app.use('/api/simulations/history', simulationsHistoryRouter);
 
   // --- Rotas da Etapa 5.3 Fase 2: Monte Carlo e Laboratório de Cenários ---
   app.use('/api/simulations', simulationsRouter);

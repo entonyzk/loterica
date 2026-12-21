@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
 import {
   buildHypergeometricDistribution,
   exactCombinationsBigInt,
@@ -497,6 +498,7 @@ const MemoryPanel: React.FC<{ memory: CalculationMemoryEntry }> = ({ memory }) =
 );
 
 export const MathLabView: React.FC = () => {
+  const { idToken } = useAuth();
   const [mode, setMode] = useState<CalculationMode>('free');
   const [specializedTab, setSpecializedTab] = useState<SpecializedTab>('probabilities');
 
@@ -784,9 +786,11 @@ export const MathLabView: React.FC = () => {
           ...(appliedSimpleBets ? { simpleBets: appliedSimpleBets } : {}),
         };
 
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
         const response = await fetch('/api/math/python/specialized', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(requestBody),
           signal: controller.signal,
         });
@@ -851,6 +855,7 @@ export const MathLabView: React.FC = () => {
     simpleGamesCount,
     appliedSimpleBets,
     specializedRefreshNonce,
+    idToken,
   ]);
 
   // Cálculos locais exclusivos para o modo Parâmetros Livres
@@ -1014,9 +1019,11 @@ export const MathLabView: React.FC = () => {
               chosenCount: safeChosen,
             };
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
       const response = await fetch('/api/math/python/theoretical', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(requestBody),
       });
       const payload = await response.json();

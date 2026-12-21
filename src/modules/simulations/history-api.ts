@@ -1,3 +1,4 @@
+import { authenticatedFetch } from '../auth/auth-fetch';
 import type {
   ListSimulationHistoryFilters,
   SaveSimulationHistoryRequest,
@@ -9,6 +10,11 @@ import type {
   SimulationHistorySummary,
   UpdateSimulationHistoryRequest,
 } from './history-types';
+
+export interface HistoryApiAuthOptions {
+  refreshToken?: () => Promise<string | null>;
+  onSessionInvalid?: () => void | Promise<void>;
+}
 
 export class SimulationHistoryApiError extends Error {
   public readonly status: number;
@@ -36,6 +42,29 @@ function buildAuthHeaders(idToken: string, hasBody: boolean): HeadersInit {
     Authorization: `Bearer ${idToken}`,
     Accept: 'application/json',
   };
+}
+
+async function performHistoryFetch(
+  url: string,
+  idToken: string,
+  init: RequestInit,
+  hasBody: boolean,
+  authOptions?: HistoryApiAuthOptions
+): Promise<Response> {
+  const requestInit: RequestInit = {
+    ...init,
+    headers: buildAuthHeaders(idToken, hasBody),
+  };
+
+  if (authOptions?.refreshToken) {
+    return authenticatedFetch(url, requestInit, {
+      token: idToken,
+      refreshToken: authOptions.refreshToken,
+      onSessionInvalid: authOptions.onSessionInvalid,
+    });
+  }
+
+  return fetch(url, requestInit);
 }
 
 async function parseHistoryResponse<T>(response: Response): Promise<T> {
@@ -72,20 +101,27 @@ async function parseHistoryResponse<T>(response: Response): Promise<T> {
 
 export async function saveSimulationHistory(
   idToken: string,
-  input: SaveSimulationHistoryRequest
+  input: SaveSimulationHistoryRequest,
+  authOptions?: HistoryApiAuthOptions
 ): Promise<SimulationHistorySummary> {
-  const response = await fetch('/api/simulations/history', {
-    method: 'POST',
-    headers: buildAuthHeaders(idToken, true),
-    body: JSON.stringify(input),
-  });
+  const response = await performHistoryFetch(
+    '/api/simulations/history',
+    idToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+    true,
+    authOptions
+  );
   const data = await parseHistoryResponse<{ simulation: SimulationHistorySummary }>(response);
   return data.simulation;
 }
 
 export async function fetchSimulationHistoryList(
   idToken: string,
-  filters: ListSimulationHistoryFilters = {}
+  filters: ListSimulationHistoryFilters = {},
+  authOptions?: HistoryApiAuthOptions
 ): Promise<SimulationHistoryListResponse> {
   const params = new URLSearchParams();
   if (filters.limit !== undefined) params.set('limit', String(filters.limit));
@@ -98,23 +134,21 @@ export async function fetchSimulationHistoryList(
 
   const query = params.toString();
   const url = query ? `/api/simulations/history?${query}` : '/api/simulations/history';
-  const response = await fetch(url, {
-    method: 'GET',
-    headers: buildAuthHeaders(idToken, false),
-  });
+  const response = await performHistoryFetch(url, idToken, { method: 'GET' }, false, authOptions);
   return parseHistoryResponse<SimulationHistoryListResponse>(response);
 }
 
 export async function fetchSimulationHistoryDetail(
   idToken: string,
-  publicId: string
+  publicId: string,
+  authOptions?: HistoryApiAuthOptions
 ): Promise<SimulationHistoryDetail> {
-  const response = await fetch(
+  const response = await performHistoryFetch(
     `/api/simulations/history/${encodeURIComponent(publicId)}`,
-    {
-      method: 'GET',
-      headers: buildAuthHeaders(idToken, false),
-    }
+    idToken,
+    { method: 'GET' },
+    false,
+    authOptions
   );
   const data = await parseHistoryResponse<{ simulation: SimulationHistoryDetail }>(response);
   return data.simulation;
@@ -122,28 +156,37 @@ export async function fetchSimulationHistoryDetail(
 
 export async function compareSimulationHistoryItems(
   idToken: string,
-  publicIds: string[]
+  publicIds: string[],
+  authOptions?: HistoryApiAuthOptions
 ): Promise<SimulationHistoryCompareResponse> {
-  const response = await fetch('/api/simulations/history/compare', {
-    method: 'POST',
-    headers: buildAuthHeaders(idToken, true),
-    body: JSON.stringify({ publicIds }),
-  });
+  const response = await performHistoryFetch(
+    '/api/simulations/history/compare',
+    idToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({ publicIds }),
+    },
+    true,
+    authOptions
+  );
   return parseHistoryResponse<SimulationHistoryCompareResponse>(response);
 }
 
 export async function updateSimulationHistoryMetadata(
   idToken: string,
   publicId: string,
-  input: UpdateSimulationHistoryRequest
+  input: UpdateSimulationHistoryRequest,
+  authOptions?: HistoryApiAuthOptions
 ): Promise<SimulationHistorySummary> {
-  const response = await fetch(
+  const response = await performHistoryFetch(
     `/api/simulations/history/${encodeURIComponent(publicId)}`,
+    idToken,
     {
       method: 'PATCH',
-      headers: buildAuthHeaders(idToken, true),
       body: JSON.stringify(input),
-    }
+    },
+    true,
+    authOptions
   );
   const data = await parseHistoryResponse<{ simulation: SimulationHistorySummary }>(response);
   return data.simulation;
@@ -151,14 +194,15 @@ export async function updateSimulationHistoryMetadata(
 
 export async function deleteSimulationHistoryItem(
   idToken: string,
-  publicId: string
+  publicId: string,
+  authOptions?: HistoryApiAuthOptions
 ): Promise<SimulationHistoryDeleteResponse['deleted']> {
-  const response = await fetch(
+  const response = await performHistoryFetch(
     `/api/simulations/history/${encodeURIComponent(publicId)}`,
-    {
-      method: 'DELETE',
-      headers: buildAuthHeaders(idToken, false),
-    }
+    idToken,
+    { method: 'DELETE' },
+    false,
+    authOptions
   );
   const data = await parseHistoryResponse<SimulationHistoryDeleteResponse>(response);
   return data.deleted;

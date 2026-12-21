@@ -475,6 +475,10 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
             idToken={idToken}
             onRequireAuth={onRequireAuth}
             onOpenHistory={onOpenHistory}
+            persistenceAvailable={result.persistenceAvailable}
+            receiptStatus={result.receiptStatus}
+            receiptReason={result.receiptReason}
+            receiptMessage={result.receiptMessage}
           />
 
           {/* 1. Comparativo Teórico vs Simulado */}

@@ -300,10 +300,16 @@ export interface PublicModalityContextSummary {
   officialSource: string;
 }
 
+export type SimulationReceiptStatus = 'stored' | 'failed' | 'unavailable';
+
 export interface MonteCarloSimulateResponse {
   execution_source: 'python_fastapi_engine';
   seedText: string;
   modalityContext?: PublicModalityContextSummary;
+  persistenceAvailable?: boolean;
+  receiptStatus?: SimulationReceiptStatus;
+  receiptReason?: string;
+  receiptMessage?: string;
   metadata: {
     execution_id: string;
     lottery_code: string;
@@ -418,6 +424,10 @@ export interface MonteCarloCompareResponse {
   independence_axiom_notice: string;
   monte_carlo_disclaimer: string;
   modalityContext?: PublicModalityContextSummary;
+  persistenceAvailable?: boolean;
+  receiptStatus?: SimulationReceiptStatus;
+  receiptReason?: string;
+  receiptMessage?: string;
 }
 
 export interface ScenarioPerConfigCoverage {
@@ -652,6 +662,10 @@ export interface ScenarioCompareResponse {
   }>;
   methodological_notices: Record<string, string>;
   modalityContext?: PublicModalityContextSummary;
+  persistenceAvailable?: boolean;
+  receiptStatus?: SimulationReceiptStatus;
+  receiptReason?: string;
+  receiptMessage?: string;
 }
 
 export interface SimulationApiErrorInfo {

@@ -9,6 +9,8 @@ import {
   validatePythonGenerateIntegrity,
 } from '../../server/modules/math-bridge/combinations-client.ts';
 import { MathEngineError, exactCombinationsBigInt } from '../../server/modules/math-bridge/client.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import * as dbUsers from '../../src/db/users.ts';
 
 function buildMockRepo(): ModalityRuleRepository {
   return {
@@ -78,7 +80,10 @@ async function postJson(app: express.Express, path: string, body: unknown) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-comb-token',
+      },
       body: JSON.stringify(body),
     });
     const json = await res.json();
@@ -86,6 +91,25 @@ async function postJson(app: express.Express, path: string, body: unknown) {
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+}
+
+function stubAuthenticatedUser() {
+  vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+    uid: 'uid-comb-test',
+    email: 'comb@lotus.test',
+    email_verified: true,
+    name: 'Tester Comb',
+  } as never);
+  vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+    id: 42,
+    uid: 'uid-comb-test',
+    name: 'Tester Comb',
+    email: 'comb@lotus.test',
+    status: 'active',
+    role: 'user',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
 }
 
 describe('Unitários — Etapa 3: Bridge Node.js e Auditoria Combinatória (BigInt)', () => {
@@ -98,6 +122,7 @@ describe('Unitários — Etapa 3: Bridge Node.js e Auditoria Combinatória (BigI
   });
 
   it('rejeita modalidade awaiting_rules e generic-reference nos endpoints da Etapa 3', async () => {
+    stubAuthenticatedUser();
     process.env.MATH_ENGINE_URL = 'http://127.0.0.1:19999';
     const app = express();
     app.use(express.json());
@@ -122,6 +147,7 @@ describe('Unitários — Etapa 3: Bridge Node.js e Auditoria Combinatória (BigI
   });
 
   it('retorna 503 explícito quando o motor Python está indisponível sem fallback local', async () => {
+    stubAuthenticatedUser();
     process.env.MATH_ENGINE_URL = 'http://127.0.0.1:19999';
     const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -607,6 +633,7 @@ describe('Unitários — Etapa 3: Bridge Node.js e Auditoria Combinatória (BigI
       return originalFetch(input, init);
     });
 
+    stubAuthenticatedUser();
     const app = express();
     app.use(express.json());
     app.use('/api/math', createMathRouter(buildMockRepo()));

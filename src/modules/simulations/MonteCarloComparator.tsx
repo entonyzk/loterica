@@ -432,6 +432,10 @@ export const MonteCarloComparator: React.FC<MonteCarloComparatorProps> = ({
             idToken={idToken}
             onRequireAuth={onRequireAuth}
             onOpenHistory={onOpenHistory}
+            persistenceAvailable={result.persistenceAvailable}
+            receiptStatus={result.receiptStatus}
+            receiptReason={result.receiptReason}
+            receiptMessage={result.receiptMessage}
           />
 
           <section className="rounded-xl border border-white/8 bg-[#12141A] p-5 space-y-4">

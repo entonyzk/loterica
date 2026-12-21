@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../auth/AuthContext';
 import {
   AlertTriangle,
   BarChart2,
@@ -85,6 +86,7 @@ function parseBrlToCents(raw: string): number | null {
 }
 
 export const CombinationsLabView: React.FC = () => {
+  const { idToken } = useAuth();
   // --- Catálogo & Regras Oficiais ---
   const [lotteries, setLotteries] = useState<ModalitySummaryItem[]>([]);
   const [selectedLotteryId, setSelectedLotteryId] = useState<number | null>(null);
@@ -533,9 +535,11 @@ export const CombinationsLabView: React.FC = () => {
     setAnalyzeState({ status: 'loading' });
     try {
       const budgetCents = parseBrlToCents(maxBudgetBrl);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
       const res = await fetch('/api/math/python/combinations/analyze', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           ...buildTemporalContextPayload(),
           chosenCount,
@@ -591,9 +595,11 @@ export const CombinationsLabView: React.FC = () => {
       if (maxSum.trim()) body.maxSum = Number(maxSum);
       if (maxConsecutive.trim()) body.maxConsecutive = Number(maxConsecutive);
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
       const res = await fetch('/api/math/python/combinations/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       });
       const json = await res.json();
@@ -666,10 +672,12 @@ export const CombinationsLabView: React.FC = () => {
     setCoverageState({ status: 'loading' });
     try {
       const budgetCents = parseBrlToCents(maxBudgetBrl);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
       const [covRes, anaRes] = await Promise.all([
         fetch('/api/math/python/combinations/coverage', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             ...buildTemporalContextPayload(),
             chosenCount,
@@ -684,7 +692,7 @@ export const CombinationsLabView: React.FC = () => {
         }),
         fetch('/api/math/python/combinations/analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             ...buildTemporalContextPayload(),
             chosenCount,
@@ -743,9 +751,11 @@ export const CombinationsLabView: React.FC = () => {
 
     setCompareState({ status: 'loading' });
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
       const res = await fetch('/api/math/python/combinations/compare', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           ...buildTemporalContextPayload(),
           strategies: strategies.map((s, idx) => {

@@ -152,3 +152,34 @@ export function buildHeavySimulationRateLimiter() {
   });
 }
 
+export function buildPythonMathRateLimiter(options?: { windowMs?: number; max?: number }) {
+  return rateLimit({
+    windowMs: options?.windowMs ?? 5 * 60 * 1000,
+    max: options?.max ?? 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    keyGenerator: resolveUserOrIpRateLimitKey,
+    message: {
+      error: 'RATE_LIMIT_EXCEEDED',
+      message:
+        'Limite de requisições ao motor matemático Python atingido (60 a cada 5 minutos por usuário). Aguarde antes de tentar novamente.',
+    },
+  });
+}
+
+export function buildPythonHeavyMathRateLimiter(options?: { windowMs?: number; max?: number }) {
+  return rateLimit({
+    windowMs: options?.windowMs ?? 5 * 60 * 1000,
+    max: options?.max ?? 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    keyGenerator: resolveUserOrIpRateLimitKey,
+    message: {
+      error: 'RATE_LIMIT_EXCEEDED',
+      message:
+        'Limite de operações combinatórias intensivas atingido (20 a cada 5 minutos por usuário). Aguarde antes de tentar novamente.',
+    },
+  });
+}
+
+

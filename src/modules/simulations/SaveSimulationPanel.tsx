@@ -15,6 +15,8 @@ import {
 } from './history-utils';
 import { useSimulationHistory } from './useSimulationHistory';
 
+import type { SimulationReceiptStatus } from './simulation-types';
+
 export interface SaveSimulationPanelProps {
   engineExecutionId: string;
   simulationKind: Extract<SimulationHistoryKind, 'monte_carlo' | 'compare' | 'scenario_lab'>;
@@ -23,6 +25,10 @@ export interface SaveSimulationPanelProps {
   onRequireAuth: () => void;
   onOpenHistory?: () => void;
   onSaved?: (saved: SimulationHistorySummary) => void;
+  persistenceAvailable?: boolean;
+  receiptStatus?: SimulationReceiptStatus;
+  receiptReason?: string;
+  receiptMessage?: string;
 }
 
 export const SaveSimulationPanel: React.FC<SaveSimulationPanelProps> = ({
@@ -33,7 +39,15 @@ export const SaveSimulationPanel: React.FC<SaveSimulationPanelProps> = ({
   onRequireAuth,
   onOpenHistory,
   onSaved,
+  persistenceAvailable,
+  receiptStatus,
+  receiptReason,
+  receiptMessage,
 }) => {
+  const receiptUnavailable =
+    persistenceAvailable === false ||
+    receiptStatus === 'failed' ||
+    receiptStatus === 'unavailable';
   const { saving, errors, save, clearError } = useSimulationHistory(idToken);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
@@ -119,7 +133,28 @@ export const SaveSimulationPanel: React.FC<SaveSimulationPanelProps> = ({
         )}
       </div>
 
-      {savedEntry ? (
+      {receiptUnavailable ? (
+        <div
+          role="status"
+          aria-label="Recibo indisponível para salvamento"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-950/25 p-3.5 text-xs text-amber-100"
+        >
+          <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            <p className="font-semibold text-amber-200">
+              Resultado matemático disponível — recibo indisponível para salvamento
+            </p>
+            <p className="leading-relaxed text-amber-100/90">
+              {receiptMessage ??
+                'O cálculo matemático foi concluído normalmente e pode ser analisado abaixo, mas o servidor não conseguiu registrar o recibo necessário para salvar esta execução no histórico.'}
+            </p>
+            <p className="font-mono-tabular text-[11px] text-amber-300/90">
+              Status: {receiptStatus ?? 'unavailable'}
+              {receiptReason ? ` · Motivo: ${receiptReason}` : ''}
+            </p>
+          </div>
+        </div>
+      ) : savedEntry ? (
         <div
           role="status"
           className="flex flex-col gap-2 rounded-lg border border-[#D4AF37]/35 bg-[#D4AF37]/10 p-3.5 text-xs text-[#F1F2F4] sm:flex-row sm:items-center sm:justify-between"

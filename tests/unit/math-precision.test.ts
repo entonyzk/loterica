@@ -1,6 +1,6 @@
 import http from 'node:http';
 import express from 'express';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   DISTRIBUTION_SUM_TOLERANCE,
   computeLocalTheoreticalDistribution,
@@ -10,6 +10,8 @@ import {
 } from '../../server/modules/math-bridge/client.ts';
 import type { ModalityRuleRepository } from '../../server/modules/math-bridge/modality-validator.ts';
 import { createMathRouter } from '../../server/modules/math-bridge/router.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import * as dbUsers from '../../src/db/users.ts';
 import { hashPassword, verifyPassword } from '../../src/db/users.ts';
 import {
   computeEmbeddedSimpleWins,
@@ -407,14 +409,37 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
         chosenCount: 6,
       });
 
+      const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+        uid: 'uid-math-admin',
+        email: 'admin@lotus.test',
+        email_verified: true,
+        name: 'Math Admin',
+      } as never);
+      const userSpy = vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+        id: 1,
+        uid: 'uid-math-admin',
+        name: 'Math Admin',
+        email: 'admin@lotus.test',
+        status: 'active',
+        role: 'admin',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-math-token',
+      };
+
       // A. Sucesso validado integralmente
       stubMode = 'ok';
-      const healthRes = await fetch(`${baseUrl}/api/math/python/health`);
+      const healthRes = await fetch(`${baseUrl}/api/math/python/health`, {
+        headers: { Authorization: 'Bearer test-math-token' },
+      });
       expect(healthRes.status).toBe(200);
 
       const okRes = await fetch(`${baseUrl}/api/math/python/theoretical`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: requestBody,
       });
       expect(okRes.status).toBe(200);
@@ -435,7 +460,7 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
         stubMode = brokenMode;
         const errRes = await fetch(`${baseUrl}/api/math/python/theoretical`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: requestBody,
         });
         expect(errRes.status, `Falha esperada para modo ${brokenMode}`).toBe(502);
@@ -446,7 +471,7 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
       stubMode = 'bad_contract';
       const badContract = await fetch(`${baseUrl}/api/math/python/theoretical`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: requestBody,
       });
       expect(badContract.status).toBe(502);
@@ -456,7 +481,7 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
       stubMode = 'slow';
       const timeoutRes = await fetch(`${baseUrl}/api/math/python/theoretical`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: requestBody,
       });
       expect(timeoutRes.status).toBe(504);
@@ -466,11 +491,13 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
       await new Promise<void>((r) => pythonStub.close(() => r()));
       const downRes = await fetch(`${baseUrl}/api/math/python/theoretical`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: requestBody,
       });
       expect(downRes.status).toBe(503);
       expect((await downRes.json()).error).toBe('MATH_ENGINE_UNAVAILABLE');
+      verifySpy.mockRestore();
+      userSpy.mockRestore();
     } finally {
       process.env.MATH_ENGINE_URL = prevUrl;
       process.env.MATH_ENGINE_TIMEOUT_MS = prevTimeout;
@@ -1278,11 +1305,32 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
         simpleGamesCount: 7,
       });
 
+      const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+        uid: 'uid-math-user',
+        email: 'user@lotus.test',
+        email_verified: true,
+        name: 'Math User',
+      } as never);
+      const userSpy = vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+        id: 2,
+        uid: 'uid-math-user',
+        name: 'Math User',
+        email: 'user@lotus.test',
+        status: 'active',
+        role: 'user',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer test-math-user-token',
+      };
+
       // Sucesso validado
       mode = 'ok';
       const okRes = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: reqBody,
       });
       expect(okRes.status).toBe(200);
@@ -1296,7 +1344,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
       // Rejeita generic-reference e modalidades desconhecidas -> 400 / 404
       const genericRes = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           lotteryCode: 'generic-reference',
           universeSize: 60,
@@ -1309,7 +1357,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
 
       const unknownModRes = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           lotteryCode: 'modalidade-inexistente',
           chosenCount: 6,
@@ -1322,7 +1370,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
       mode = 'python_404';
       const py404Res = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: reqBody,
       });
       expect(py404Res.status).toBe(404);
@@ -1332,7 +1380,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
       mode = 'bad_cost';
       const badCostRes = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: reqBody,
       });
       expect(badCostRes.status).toBe(502);
@@ -1342,7 +1390,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
       mode = 'bad_invariant';
       const badInvRes = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: reqBody,
       });
       expect(badInvRes.status).toBe(502);
@@ -1352,11 +1400,13 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
       mode = 'bad_at_least';
       const badAloRes = await fetch(`${baseUrl}/api/math/python/specialized`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: reqBody,
       });
       expect(badAloRes.status).toBe(502);
       expect((await badAloRes.json()).error).toBe('MATH_ENGINE_INTEGRITY_ERROR');
+      verifySpy.mockRestore();
+      userSpy.mockRestore();
     } finally {
       process.env.MATH_ENGINE_URL = prevUrl;
       process.env.MATH_ENGINE_TIMEOUT_MS = prevTimeout;

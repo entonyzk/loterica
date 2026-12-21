@@ -583,6 +583,10 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
             idToken={idToken}
             onRequireAuth={onRequireAuth}
             onOpenHistory={onOpenHistory}
+            persistenceAvailable={result.persistenceAvailable}
+            receiptStatus={result.receiptStatus}
+            receiptReason={result.receiptReason}
+            receiptMessage={result.receiptMessage}
           />
 
           {/* KPIs da Execução */}

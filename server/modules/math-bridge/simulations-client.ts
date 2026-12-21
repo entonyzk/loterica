@@ -397,6 +397,15 @@ const pythonDerivedSeedSchema = z
   })
   .passthrough();
 
+const pythonHistogramSummaryStatsSchema = z
+  .object({
+    mean: z.number().finite().optional(),
+    std_dev: z.number().finite().optional(),
+    population_std_dev: z.number().finite().optional(),
+    theoretical_std_dev: z.number().finite().optional(),
+  })
+  .passthrough();
+
 export const pythonMonteCarloSimulateResponseSchema = z
   .object({
     execution_source: z.literal('python_fastapi_engine'),
@@ -454,8 +463,8 @@ export const pythonMonteCarloSimulateResponseSchema = z
     number_frequencies: z.array(pythonNumberFrequencySchema),
     positional_frequencies: z.array(z.record(z.string(), z.unknown())).nullable(),
     parity_distribution: z.array(pythonParityRowSchema),
-    sum_statistics: z.record(z.string(), z.unknown()),
-    even_count_statistics: z.record(z.string(), z.unknown()),
+    sum_statistics: pythonHistogramSummaryStatsSchema,
+    even_count_statistics: pythonHistogramSummaryStatsSchema,
     hit_distribution: z.array(pythonHitRowSchema).nullable(),
     hit_statistics: z.record(z.string(), z.unknown()).nullable(),
     theoretical_comparison: z.record(z.string(), z.unknown()).nullable(),

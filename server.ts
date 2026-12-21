@@ -45,7 +45,7 @@ export function createApp() {
   app.use(cors(buildCorsOptionsDelegate(isProd)));
 
   const ingestionJsonParser = express.json({ limit: '8mb' });
-  const simulationHistoryJsonParser = express.json({ limit: '3mb' });
+  const simulationHistoryJsonParser = express.json({ limit: '128kb' });
   const defaultJsonParser = express.json({ limit: '256kb' });
   app.use((req, res, next) => {
     if (req.path.startsWith('/api/admin/ingestion')) {
@@ -161,6 +161,18 @@ export function createApp() {
       return res.status(403).json({
         error: err.code,
         message: err.message,
+      });
+    }
+
+    const bodyParserErr = err as Error & { type?: string; status?: number; statusCode?: number };
+    if (
+      bodyParserErr.type === 'entity.too.large' ||
+      bodyParserErr.status === 413 ||
+      bodyParserErr.statusCode === 413
+    ) {
+      return res.status(413).json({
+        error: 'PAYLOAD_TOO_LARGE',
+        message: 'O corpo da requisição excede o limite permitido para este endpoint.',
       });
     }
 

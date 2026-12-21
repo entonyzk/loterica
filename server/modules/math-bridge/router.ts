@@ -1,10 +1,16 @@
-import { Router } from 'express';
+import { Router, type NextFunction, type RequestHandler, type Response } from 'express';
 import { z } from 'zod';
+import {
+  buildPythonHeavyMathRateLimiter,
+  buildPythonMathRateLimiter,
+} from '../../config/security.ts';
+import { type AuthRequest, requireAuth, requireRole } from '../../middleware/auth.ts';
 import {
   computeSpecializedModalityAnalysis,
   validateExplicitSimpleBets,
 } from '../../../src/modules/probabilities/specialized.ts';
 import { validateBody } from '../../middleware/validate.ts';
+import { SimulationConcurrencyGuard } from './simulations-router.ts';
 import {
   MathEngineError,
   checkPythonEngineHealth,
@@ -129,10 +135,65 @@ const combinationsCompareRequestSchema = modalityBaseSchema
   })
   .strict();
 
+export const MAX_GLOBAL_CONCURRENT_PYTHON_MATH = 6;
+export const MAX_USER_CONCURRENT_PYTHON_MATH = 2;
+
+export const defaultPythonMathConcurrencyGuard = new SimulationConcurrencyGuard(
+  MAX_GLOBAL_CONCURRENT_PYTHON_MATH,
+  MAX_USER_CONCURRENT_PYTHON_MATH
+);
+
+export interface CreateMathRouterOptions {
+  concurrencyGuard?: SimulationConcurrencyGuard;
+  pythonRateLimiter?: RequestHandler;
+  pythonHeavyRateLimiter?: RequestHandler;
+}
+
+function createConcurrencyMiddleware(guard: SimulationConcurrencyGuard): RequestHandler {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    const uid = req.dbUser?.uid;
+    if (!uid) {
+      return res.status(401).json({
+        error: 'UNAUTHORIZED',
+        message: 'Autenticação obrigatória para executar operações matemáticas.',
+      });
+    }
+
+    const acquired = guard.tryAcquire(uid);
+    if (!acquired.ok) {
+      return res.status(429).json({
+        error: 'RATE_LIMIT_EXCEEDED',
+        message:
+          acquired.reason === 'user'
+            ? 'Limite de operações matemáticas simultâneas por usuário atingido. Aguarde a conclusão antes de iniciar outra.'
+            : `Limite global de operações matemáticas simultâneas atingido (${MAX_GLOBAL_CONCURRENT_PYTHON_MATH}). Tente novamente em instantes.`,
+      });
+    }
+
+    let released = false;
+    const releaseOnce = () => {
+      if (released) return;
+      released = true;
+      guard.release(uid);
+    };
+
+    res.once('finish', releaseOnce);
+    res.once('close', releaseOnce);
+    return next();
+  };
+}
+
 export function createMathRouter(
-  repository: ModalityRuleRepository = postgresModalityRuleRepository
+  repository: ModalityRuleRepository = postgresModalityRuleRepository,
+  options: CreateMathRouterOptions = {}
 ) {
   const router = Router();
+  const pythonMathLimiter = options.pythonRateLimiter ?? buildPythonMathRateLimiter();
+  const pythonHeavyMathLimiter =
+    options.pythonHeavyRateLimiter ?? buildPythonHeavyMathRateLimiter();
+  const pythonConcurrencyMiddleware = createConcurrencyMiddleware(
+    options.concurrencyGuard ?? defaultPythonMathConcurrencyGuard
+  );
 
   /**
    * Execução determinística local em Node.js (BigInt exato).
@@ -248,7 +309,12 @@ export function createMathRouter(
    * Verificação de saúde do microsserviço Python FastAPI.
    * Retorna 503/504 explícito se offline — nunca simula sucesso.
    */
-  router.get('/python/health', async (_req, res) => {
+  router.get(
+    '/python/health',
+    requireAuth,
+    requireRole(['admin', 'super_admin']),
+    pythonMathLimiter,
+    async (_req, res) => {
     try {
       const health = await checkPythonEngineHealth();
       return res.json(health);
@@ -271,7 +337,12 @@ export function createMathRouter(
    * Execução remota via HTTP no microsserviço Python FastAPI (/v1/probabilities/theoretical).
    * Valida modalidade/regra verificada antes da chamada remota e rejeita qualquer inconsistência Python.
    */
-  router.post('/python/theoretical', validateBody(theoreticalRequestSchema), async (req, res) => {
+  router.post(
+    '/python/theoretical',
+    requireAuth,
+    pythonMathLimiter,
+    validateBody(theoreticalRequestSchema),
+    async (req, res) => {
     try {
       const payload = req.body as z.infer<typeof theoreticalRequestSchema>;
       const validated = await resolveAndValidateTheoreticalInput(payload, repository);
@@ -309,7 +380,12 @@ export function createMathRouter(
   /**
    * Execução especializada via HTTP no microsserviço Python FastAPI (/v1/probabilities/specialized).
    */
-  router.post('/python/specialized', validateBody(specializedRequestSchema), async (req, res) => {
+  router.post(
+    '/python/specialized',
+    requireAuth,
+    pythonMathLimiter,
+    validateBody(specializedRequestSchema),
+    async (req, res) => {
     try {
       const payload = req.body as z.infer<typeof specializedRequestSchema>;
       if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -400,6 +476,9 @@ export function createMathRouter(
    */
   router.post(
     '/python/combinations/analyze',
+    requireAuth,
+    pythonHeavyMathLimiter,
+    pythonConcurrencyMiddleware,
     validateBody(combinationsAnalyzeRequestSchema),
     async (req, res) => {
       try {
@@ -466,6 +545,9 @@ export function createMathRouter(
    */
   router.post(
     '/python/combinations/coverage',
+    requireAuth,
+    pythonHeavyMathLimiter,
+    pythonConcurrencyMiddleware,
     validateBody(combinationsCoverageRequestSchema),
     async (req, res) => {
       try {
@@ -528,6 +610,9 @@ export function createMathRouter(
    */
   router.post(
     '/python/combinations/generate',
+    requireAuth,
+    pythonHeavyMathLimiter,
+    pythonConcurrencyMiddleware,
     validateBody(combinationsGenerateRequestSchema),
     async (req, res) => {
       try {
@@ -601,6 +686,9 @@ export function createMathRouter(
    */
   router.post(
     '/python/combinations/compare',
+    requireAuth,
+    pythonHeavyMathLimiter,
+    pythonConcurrencyMiddleware,
     validateBody(combinationsCompareRequestSchema),
     async (req, res) => {
       try {

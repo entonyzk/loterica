@@ -15,7 +15,6 @@
     "test:integration": "vitest run tests/integration"
   },
   "dependencies": {
-    "@capacitor/android": "^8.7.1",
     "@capacitor/core": "^8.7.1",
     "@google/genai": "^2.4.0",
     "cors": "^2.8.6",
@@ -34,6 +33,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@capacitor/android": "^8.7.1",
     "@capacitor/cli": "^8.7.1",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/jest-dom": "^7.0.1",

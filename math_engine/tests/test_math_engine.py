@@ -12,6 +12,7 @@ Cobertura obrigatória:
 8. Contratos da API FastAPI
 """
 
+import os
 from decimal import Decimal
 from fractions import Fraction
 import pytest
@@ -131,7 +132,10 @@ def test_fastapi_contracts():
     fastapi_testclient = pytest.importorskip("fastapi.testclient")
     from app.main import app
 
-    client = fastapi_testclient.TestClient(app)
+    client = fastapi_testclient.TestClient(
+        app,
+        headers={"X-Lotus-Service-Token": os.environ.get("MATH_ENGINE_INTERNAL_TOKEN", "lotus-pytest-service-token-0123456789abcdef")},
+    )
 
     health_res = client.get("/health")
     assert health_res.status_code == 200
@@ -274,7 +278,10 @@ def test_fastapi_specialized_endpoints():
     fastapi_testclient = pytest.importorskip("fastapi.testclient")
     from app.main import app
 
-    client = fastapi_testclient.TestClient(app)
+    client = fastapi_testclient.TestClient(
+        app,
+        headers={"X-Lotus-Service-Token": os.environ.get("MATH_ENGINE_INTERNAL_TOKEN", "lotus-pytest-service-token-0123456789abcdef")},
+    )
 
     models_res = client.get("/v1/models")
     assert models_res.status_code == 200
@@ -665,7 +672,10 @@ def test_etapa3_compare_strategies_and_fastapi_endpoints():
     from fastapi.testclient import TestClient
     from app.main import app
 
-    client = TestClient(app)
+    client = TestClient(
+        app,
+        headers={"X-Lotus-Service-Token": os.environ.get("MATH_ENGINE_INTERNAL_TOKEN", "lotus-pytest-service-token-0123456789abcdef")},
+    )
 
     compare_payload = {
         "lottery_code": "mega-sena",
@@ -1013,7 +1023,10 @@ def test_etapa3_audit_10_invalid_inputs_rejected_without_probability_computation
     fastapi_testclient = pytest.importorskip("fastapi.testclient")
     from app.main import app
 
-    client = fastapi_testclient.TestClient(app)
+    client = fastapi_testclient.TestClient(
+        app,
+        headers={"X-Lotus-Service-Token": os.environ.get("MATH_ENGINE_INTERNAL_TOKEN", "lotus-pytest-service-token-0123456789abcdef")},
+    )
     cov_bad = client.post(
         "/v1/combinations/coverage",
         json={

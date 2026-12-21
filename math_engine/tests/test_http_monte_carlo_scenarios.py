@@ -10,10 +10,13 @@ SHA256_HEX_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _get_test_client():
+    import os
+
     fastapi_testclient = pytest.importorskip("fastapi.testclient")
     from app.main import app
 
-    return fastapi_testclient.TestClient(app)
+    token = os.environ.get("MATH_ENGINE_INTERNAL_TOKEN", "lotus-pytest-service-token-0123456789abcdef")
+    return fastapi_testclient.TestClient(app, headers={"X-Lotus-Service-Token": token})
 
 
 def test_http_monte_carlo_simulate_mega_sena_and_lotofacil():

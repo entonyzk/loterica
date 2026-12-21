@@ -86,69 +86,82 @@ class ServiceAuthHelperTests(unittest.TestCase):
         self.assertNotIn(short, detail_short)
 
 
-def test_fastapi_middleware_enforces_service_token():
-    """Executado via pytest quando FastAPI/TestClient estiverem instalados."""
-    try:
+try:
+    from fastapi.testclient import TestClient as _FastApiTestClient  # noqa: F401
+    _HAS_FASTAPI_TESTCLIENT = True
+except ImportError:
+    _HAS_FASTAPI_TESTCLIENT = False
+
+
+class ServiceAuthFastApiMiddlewareTests(unittest.TestCase):
+    @unittest.skipUnless(
+        _HAS_FASTAPI_TESTCLIENT,
+        "FastAPI/TestClient (httpx) não estão instalados neste ambiente.",
+    )
+    def test_fastapi_middleware_enforces_service_token(self):
         from fastapi.testclient import TestClient
-    except ImportError:
-        return
 
-    prev = os.environ.get("MATH_ENGINE_INTERNAL_TOKEN")
-    try:
-        os.environ["MATH_ENGINE_INTERNAL_TOKEN"] = VALID_TEST_TOKEN
-        from app.main import app
+        prev = os.environ.get("MATH_ENGINE_INTERNAL_TOKEN")
+        try:
+            os.environ["MATH_ENGINE_INTERNAL_TOKEN"] = VALID_TEST_TOKEN
+            from app.main import app
 
-        client = TestClient(app)
+            client = TestClient(app)
 
-        # Sem cabeçalho de serviço -> 401
-        assert client.get("/health").status_code == 401
-        assert (
-            client.post(
-                "/v1/probabilities/theoretical",
-                json={"lottery_code": "mega-sena", "universe_size": 60, "drawn_count": 6, "chosen_count": 6},
-            ).status_code
-            == 401
-        )
+            # Sem cabeçalho de serviço -> 401
+            self.assertEqual(client.get("/health").status_code, 401)
+            self.assertEqual(
+                client.post(
+                    "/v1/probabilities/theoretical",
+                    json={
+                        "lottery_code": "mega-sena",
+                        "universe_size": 60,
+                        "drawn_count": 6,
+                        "chosen_count": 6,
+                    },
+                ).status_code,
+                401,
+            )
 
-        # Token Firebase em Authorization não substitui credencial interna -> 401
-        assert (
-            client.get(
-                "/health",
-                headers={"Authorization": f"Bearer {VALID_TEST_TOKEN}"},
-            ).status_code
-            == 401
-        )
+            # Token Firebase em Authorization não substitui credencial interna -> 401
+            self.assertEqual(
+                client.get(
+                    "/health",
+                    headers={"Authorization": f"Bearer {VALID_TEST_TOKEN}"},
+                ).status_code,
+                401,
+            )
 
-        # Credencial incorreta -> 401
-        assert (
-            client.get(
-                "/health",
-                headers={"X-Lotus-Service-Token": "invalid-credential-0123456789abcdef"},
-            ).status_code
-            == 401
-        )
+            # Credencial incorreta -> 401
+            self.assertEqual(
+                client.get(
+                    "/health",
+                    headers={"X-Lotus-Service-Token": "invalid-credential-0123456789abcdef"},
+                ).status_code,
+                401,
+            )
 
-        # Credencial válida -> 200
-        ok_res = client.get(
-            "/health",
-            headers={"X-Lotus-Service-Token": VALID_TEST_TOKEN},
-        )
-        assert ok_res.status_code == 200
-
-        # Fail-closed quando servidor perde configuração -> 503
-        os.environ.pop("MATH_ENGINE_INTERNAL_TOKEN", None)
-        assert (
-            client.get(
+            # Credencial válida -> 200
+            ok_res = client.get(
                 "/health",
                 headers={"X-Lotus-Service-Token": VALID_TEST_TOKEN},
-            ).status_code
-            == 503
-        )
-    finally:
-        if prev is None:
+            )
+            self.assertEqual(ok_res.status_code, 200)
+
+            # Fail-closed quando servidor perde configuração -> 503
             os.environ.pop("MATH_ENGINE_INTERNAL_TOKEN", None)
-        else:
-            os.environ["MATH_ENGINE_INTERNAL_TOKEN"] = prev
+            self.assertEqual(
+                client.get(
+                    "/health",
+                    headers={"X-Lotus-Service-Token": VALID_TEST_TOKEN},
+                ).status_code,
+                503,
+            )
+        finally:
+            if prev is None:
+                os.environ.pop("MATH_ENGINE_INTERNAL_TOKEN", None)
+            else:
+                os.environ["MATH_ENGINE_INTERNAL_TOKEN"] = prev
 
 
 if __name__ == "__main__":

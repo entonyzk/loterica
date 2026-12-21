@@ -115,9 +115,11 @@ export const SimulationHistoryDetailPanel: React.FC<SimulationHistoryDetailPanel
   }
 
   const highlights = extractSummaryHighlights(detail);
-  const integrityVerified = detail.integrity.verified && detail.integrity.status === 'verified';
+  const integrityVerified =
+    detail.integrity?.verified === true && detail.integrity?.status === 'verified';
+  const hasRawPayload = detail.resultPayload !== null && detail.resultPayload !== undefined;
   const payloadJsonText =
-    detail.resultPayload !== null ? JSON.stringify(detail.resultPayload, null, 2) : null;
+    integrityVerified && hasRawPayload ? JSON.stringify(detail.resultPayload, null, 2) : null;
   const paramsJsonText = JSON.stringify(
     detail.normalizedParameters ?? detail.parameters,
     null,
@@ -218,6 +220,23 @@ export const SimulationHistoryDetailPanel: React.FC<SimulationHistoryDetailPanel
                   {detail.integrity.canonicalizationVersion ?? '—'}
                 </span>
                 , {formatBytesCompact(detail.integrity.resultPayloadBytes)}).
+              </p>
+            </div>
+          </div>
+        ) : hasRawPayload ? (
+          <div
+            role="alert"
+            className="flex items-start gap-3 rounded-lg border border-red-500/35 bg-red-950/20 p-4 text-xs text-red-100"
+          >
+            <ShieldAlert className="h-5 w-5 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Exibição do resultado bloqueada: integridade não confirmada
+              </p>
+              <p className="text-red-100/85 leading-relaxed">
+                O resultado completo recebido não pode ser apresentado porque a integridade
+                criptográfica não foi confirmada pelo servidor. Apenas metadados e parâmetros
+                registrados permanecem disponíveis para consulta.
               </p>
             </div>
           </div>
@@ -476,8 +495,8 @@ export const SimulationHistoryDetailPanel: React.FC<SimulationHistoryDetailPanel
         )}
       </div>
 
-      {/* Resultados históricos persistidos (payload completo verificado) */}
-      {payloadJsonText && (
+      {/* Resultados históricos persistidos (exige integrityVerified === true) */}
+      {integrityVerified && payloadJsonText !== null ? (
         <div className="border-t border-white/8 pt-5 space-y-3">
           <button
             type="button"
@@ -500,7 +519,17 @@ export const SimulationHistoryDetailPanel: React.FC<SimulationHistoryDetailPanel
             </pre>
           )}
         </div>
-      )}
+      ) : hasRawPayload ? (
+        <div className="border-t border-white/8 pt-5">
+          <div className="rounded-lg border border-red-500/30 bg-red-950/15 p-4 text-xs text-red-100">
+            <p className="font-semibold">Resultado completo ocultado por segurança</p>
+            <p className="mt-1 text-red-100/85 leading-relaxed">
+              O conteúdo do resultado não pode ser exibido porque a integridade não foi confirmada
+              pelo servidor.
+            </p>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 };

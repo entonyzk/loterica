@@ -12,6 +12,7 @@ import {
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../src/App';
+import { SimulationHistoryDetailPanel } from '../../src/modules/simulations/SimulationHistoryDetailPanel';
 import { SimulationHistoryView } from '../../src/modules/simulations/SimulationHistoryView';
 import { SimulationsView } from '../../src/modules/simulations/SimulationsView';
 import { useSimulationHistory } from '../../src/modules/simulations/useSimulationHistory';
@@ -1068,5 +1069,155 @@ describe('Etapa 5.4 — Fase 4: Interface de Histórico de Simulações', () => 
       expect(result.current.errors.save).toBeNull();
       expect(result.current.items).toEqual([]);
     });
+  });
+
+  it('regressão: nunca exibe resultPayload nem rótulo "JSON verificado" quando integrity.verified=false e status=legacy_no_payload', () => {
+    const detailWithUnverifiedPayload = makeDetail({
+      publicId: 'unverified-legacy-01',
+      title: 'Registro com payload sem verificação',
+      resultPayload: {
+        secret_unverified_marker: 'NAO_EXIBIR_SEM_INTEGRIDADE',
+        arbitrary_value: 999999,
+      },
+      integrity: {
+        verified: false,
+        status: 'legacy_no_payload',
+        resultPayloadSha256: null,
+        resultPayloadBytes: null,
+        canonicalizationVersion: null,
+      },
+    });
+
+    render(
+      <SimulationHistoryDetailPanel
+        detail={detailWithUnverifiedPayload}
+        loading={false}
+        error={null}
+        updating={false}
+        deleting={false}
+        onBack={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText(/NAO_EXIBIR_SEM_INTEGRIDADE/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/JSON verificado/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resultado histórico completo/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(/integridade não confirmada/i);
+    expect(screen.getByText(/Resultado completo ocultado por segurança/i)).toBeInTheDocument();
+  });
+
+  it('regressão: descarta respostas atrasadas de sessão anterior para list, detail e compare', async () => {
+    interface Deferred<T> {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    }
+    const defer = <T,>(): Deferred<T> => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    const listA = defer<Response>();
+    const listB = defer<Response>();
+    const detailA = defer<Response>();
+    const detailB = defer<Response>();
+    const compareA = defer<Response>();
+    const compareB = defer<Response>();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+        const isA = auth === 'Bearer token-A';
+
+        if (url === '/api/simulations/history' || url.startsWith('/api/simulations/history?')) {
+          return isA ? listA.promise : listB.promise;
+        }
+        if (url === '/api/simulations/history/det-1') {
+          return isA ? detailA.promise : detailB.promise;
+        }
+        if (url === '/api/simulations/history/compare') {
+          return isA ? compareA.promise : compareB.promise;
+        }
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      })
+    );
+
+    const itemA = makeSummary({ publicId: 'item-A', title: 'Registro Sessão A' });
+    const itemB = makeSummary({ publicId: 'item-B', title: 'Registro Sessão B' });
+    const detA = makeDetail({ publicId: 'det-A', title: 'Detalhe Sessão A' });
+    const detB = makeDetail({ publicId: 'det-B', title: 'Detalhe Sessão B' });
+    const cmpA = makeCompareResponse([itemA, makeSummary({ publicId: 'item-A2', title: 'A2' })]);
+    const cmpB = makeCompareResponse([itemB, makeSummary({ publicId: 'item-B2', title: 'B2' })]);
+
+    const { result, rerender } = renderHook(
+      ({ token }: { token: string | null }) => useSimulationHistory(token),
+      { initialProps: { token: 'token-A' as string | null } }
+    );
+
+    // 1. Inicia list, detail e compare com token-A (sem resolver ainda)
+    let pListA!: Promise<unknown>;
+    let pDetailA!: Promise<unknown>;
+    let pCompareA!: Promise<unknown>;
+    act(() => {
+      pListA = result.current.loadList();
+      pDetailA = result.current.loadDetail('det-1');
+      pCompareA = result.current.compare(['a1', 'a2']);
+    });
+
+    // 2. Troca para token-B antes de A responder
+    rerender({ token: 'token-B' });
+
+    // 3. Inicia e resolve primeiro as consultas de token-B
+    let pListB!: Promise<unknown>;
+    let pDetailB!: Promise<unknown>;
+    let pCompareB!: Promise<unknown>;
+    act(() => {
+      pListB = result.current.loadList();
+      pDetailB = result.current.loadDetail('det-1');
+      pCompareB = result.current.compare(['b1', 'b2']);
+    });
+
+    await act(async () => {
+      listB.resolve(
+        new Response(JSON.stringify({ items: [itemB], nextCursor: null, hasMore: false, limit: 20 }), {
+          status: 200,
+        })
+      );
+      detailB.resolve(new Response(JSON.stringify({ simulation: detB }), { status: 200 }));
+      compareB.resolve(new Response(JSON.stringify(cmpB), { status: 200 }));
+      await Promise.all([pListB, pDetailB, pCompareB]);
+    });
+
+    expect(result.current.items.map((i) => i.publicId)).toEqual(['item-B']);
+    expect(result.current.selectedDetail?.publicId).toBe('det-B');
+    expect(result.current.comparison?.items.map((i) => i.publicId)).toEqual(['item-B', 'item-B2']);
+
+    // 4. Resolve posteriormente as consultas atrasadas de token-A
+    await act(async () => {
+      listA.resolve(
+        new Response(JSON.stringify({ items: [itemA], nextCursor: 'old-cur', hasMore: true, limit: 20 }), {
+          status: 200,
+        })
+      );
+      detailA.resolve(new Response(JSON.stringify({ simulation: detA }), { status: 200 }));
+      compareA.resolve(new Response(JSON.stringify(cmpA), { status: 200 }));
+      await Promise.all([pListA, pDetailA, pCompareA]);
+    });
+
+    // 5. Confirma que os dados de A não substituíram os dados de B
+    expect(result.current.items.map((i) => i.publicId)).toEqual(['item-B']);
+    expect(result.current.nextCursor).toBeNull();
+    expect(result.current.hasMore).toBe(false);
+    expect(result.current.selectedDetail?.publicId).toBe('det-B');
+    expect(result.current.comparison?.items.map((i) => i.publicId)).toEqual(['item-B', 'item-B2']);
+    expect(result.current.loadingList).toBe(false);
+    expect(result.current.loadingDetail).toBe(false);
+    expect(result.current.comparing).toBe(false);
   });
 });

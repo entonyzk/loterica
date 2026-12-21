@@ -84,7 +84,16 @@ export function useSimulationHistory(idToken: string | null) {
   const savingExecIdsRef = useRef<Set<string>>(new Set());
   const updatingIdsRef = useRef<Set<string>>(new Set());
   const deletingIdsRef = useRef<Set<string>>(new Set());
+  const sessionEpochRef = useRef(0);
+  const currentTokenRef = useRef<string | null>(idToken);
   const prevTokenRef = useRef<string | null>(idToken);
+  const listReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
+  const compareReqIdRef = useRef(0);
+
+  const isCurrentSession = useCallback((epoch: number, token: string) => {
+    return sessionEpochRef.current === epoch && currentTokenRef.current === token;
+  }, []);
 
   const setOperationError = useCallback(
     (operation: SimulationHistoryOperation, info: SimulationHistoryApiErrorInfo | null) => {
@@ -96,10 +105,15 @@ export function useSimulationHistory(idToken: string | null) {
     []
   );
 
-  // Isola o estado em memória quando o usuário faz logout ou troca de sessão.
+  // Isola o estado em memória e invalida requisições pendentes quando o usuário faz logout ou troca de sessão.
   useEffect(() => {
     if (prevTokenRef.current !== idToken) {
       prevTokenRef.current = idToken;
+      currentTokenRef.current = idToken;
+      sessionEpochRef.current += 1;
+      listReqIdRef.current += 1;
+      detailReqIdRef.current += 1;
+      compareReqIdRef.current += 1;
       setItems([]);
       setNextCursor(null);
       setHasMore(false);
@@ -139,6 +153,8 @@ export function useSimulationHistory(idToken: string | null) {
   const loadList = useCallback(
     async (filters: ListSimulationHistoryFilters = {}, append = false) => {
       const token = requireToken('list');
+      const epoch = sessionEpochRef.current;
+      const reqId = (listReqIdRef.current += 1);
       if (append) {
         setLoadingMore(true);
       } else {
@@ -147,6 +163,9 @@ export function useSimulationHistory(idToken: string | null) {
       setOperationError('list', null);
       try {
         const res = await fetchSimulationHistoryList(token, filters);
+        if (!isCurrentSession(epoch, token) || listReqIdRef.current !== reqId) {
+          return null;
+        }
         setItems((prev) => {
           if (!append) return res.items;
           const existing = new Set(prev.map((item) => item.publicId));
@@ -162,44 +181,60 @@ export function useSimulationHistory(idToken: string | null) {
         setHasMore(res.hasMore);
         return res;
       } catch (err) {
+        if (!isCurrentSession(epoch, token) || listReqIdRef.current !== reqId) {
+          return null;
+        }
         const info = toErrorInfo(err);
         setOperationError('list', info);
         throw err;
       } finally {
-        if (append) {
-          setLoadingMore(false);
-        } else {
-          setLoadingList(false);
+        if (isCurrentSession(epoch, token) && listReqIdRef.current === reqId) {
+          if (append) {
+            setLoadingMore(false);
+          } else {
+            setLoadingList(false);
+          }
         }
       }
     },
-    [requireToken, setOperationError]
+    [requireToken, isCurrentSession, setOperationError]
   );
 
   const loadDetail = useCallback(
     async (publicId: string) => {
       const token = requireToken('detail');
+      const epoch = sessionEpochRef.current;
+      const reqId = (detailReqIdRef.current += 1);
       setLoadingDetail(true);
       setOperationError('detail', null);
       try {
         const detail = await fetchSimulationHistoryDetail(token, publicId);
+        if (!isCurrentSession(epoch, token) || detailReqIdRef.current !== reqId) {
+          return null;
+        }
         setSelectedDetail(detail);
         return detail;
       } catch (err) {
+        if (!isCurrentSession(epoch, token) || detailReqIdRef.current !== reqId) {
+          return null;
+        }
         const info = toErrorInfo(err);
         setOperationError('detail', info);
         setSelectedDetail(null);
         throw err;
       } finally {
-        setLoadingDetail(false);
+        if (isCurrentSession(epoch, token) && detailReqIdRef.current === reqId) {
+          setLoadingDetail(false);
+        }
       }
     },
-    [requireToken, setOperationError]
+    [requireToken, isCurrentSession, setOperationError]
   );
 
   const save = useCallback(
     async (input: SaveSimulationHistoryRequest) => {
       const token = requireToken('save');
+      const epoch = sessionEpochRef.current;
       if (savingExecIdsRef.current.has(input.engineExecutionId)) {
         return null;
       }
@@ -208,23 +243,32 @@ export function useSimulationHistory(idToken: string | null) {
       setOperationError('save', null);
       try {
         const saved = await saveSimulationHistory(token, input);
+        if (!isCurrentSession(epoch, token)) {
+          return null;
+        }
         setItems((prev) => [saved, ...prev.filter((item) => item.publicId !== saved.publicId)]);
         return saved;
       } catch (err) {
+        if (!isCurrentSession(epoch, token)) {
+          return null;
+        }
         const info = toErrorInfo(err);
         setOperationError('save', info);
         throw err;
       } finally {
-        savingExecIdsRef.current.delete(input.engineExecutionId);
-        setSaving(savingExecIdsRef.current.size > 0);
+        if (isCurrentSession(epoch, token)) {
+          savingExecIdsRef.current.delete(input.engineExecutionId);
+          setSaving(savingExecIdsRef.current.size > 0);
+        }
       }
     },
-    [requireToken, setOperationError]
+    [requireToken, isCurrentSession, setOperationError]
   );
 
   const updateMetadata = useCallback(
     async (publicId: string, input: UpdateSimulationHistoryRequest) => {
       const token = requireToken('update');
+      const epoch = sessionEpochRef.current;
       if (updatingIdsRef.current.has(publicId)) {
         return null;
       }
@@ -233,6 +277,9 @@ export function useSimulationHistory(idToken: string | null) {
       setOperationError('update', null);
       try {
         const updated = await updateSimulationHistoryMetadata(token, publicId, input);
+        if (!isCurrentSession(epoch, token)) {
+          return null;
+        }
         setItems((prev) =>
           prev.map((item) => (item.publicId === updated.publicId ? updated : item))
         );
@@ -251,20 +298,26 @@ export function useSimulationHistory(idToken: string | null) {
         );
         return updated;
       } catch (err) {
+        if (!isCurrentSession(epoch, token)) {
+          return null;
+        }
         const info = toErrorInfo(err);
         setOperationError('update', info);
         throw err;
       } finally {
-        updatingIdsRef.current.delete(publicId);
-        setUpdatingIds(Array.from(updatingIdsRef.current));
+        if (isCurrentSession(epoch, token)) {
+          updatingIdsRef.current.delete(publicId);
+          setUpdatingIds(Array.from(updatingIdsRef.current));
+        }
       }
     },
-    [requireToken, setOperationError]
+    [requireToken, isCurrentSession, setOperationError]
   );
 
   const remove = useCallback(
     async (publicId: string) => {
       const token = requireToken('delete');
+      const epoch = sessionEpochRef.current;
       if (deletingIdsRef.current.has(publicId)) {
         return null;
       }
@@ -273,6 +326,9 @@ export function useSimulationHistory(idToken: string | null) {
       setOperationError('delete', null);
       try {
         const deleted = await deleteSimulationHistoryItem(token, publicId);
+        if (!isCurrentSession(epoch, token)) {
+          return null;
+        }
         setItems((prev) => prev.filter((item) => item.publicId !== publicId));
         setSelectedDetail((prev) => (prev && prev.publicId === publicId ? null : prev));
         setComparison((prev) =>
@@ -280,36 +336,51 @@ export function useSimulationHistory(idToken: string | null) {
         );
         return deleted;
       } catch (err) {
+        if (!isCurrentSession(epoch, token)) {
+          return null;
+        }
         const info = toErrorInfo(err);
         setOperationError('delete', info);
         throw err;
       } finally {
-        deletingIdsRef.current.delete(publicId);
-        setDeletingIds(Array.from(deletingIdsRef.current));
+        if (isCurrentSession(epoch, token)) {
+          deletingIdsRef.current.delete(publicId);
+          setDeletingIds(Array.from(deletingIdsRef.current));
+        }
       }
     },
-    [requireToken, setOperationError]
+    [requireToken, isCurrentSession, setOperationError]
   );
 
   const compare = useCallback(
     async (publicIds: string[]) => {
       const token = requireToken('compare');
+      const epoch = sessionEpochRef.current;
+      const reqId = (compareReqIdRef.current += 1);
       setComparing(true);
       setOperationError('compare', null);
       try {
         const res = await compareSimulationHistoryItems(token, publicIds);
+        if (!isCurrentSession(epoch, token) || compareReqIdRef.current !== reqId) {
+          return null;
+        }
         setComparison(res);
         return res;
       } catch (err) {
+        if (!isCurrentSession(epoch, token) || compareReqIdRef.current !== reqId) {
+          return null;
+        }
         const info = toErrorInfo(err);
         setOperationError('compare', info);
         setComparison(null);
         throw err;
       } finally {
-        setComparing(false);
+        if (isCurrentSession(epoch, token) && compareReqIdRef.current === reqId) {
+          setComparing(false);
+        }
       }
     },
-    [requireToken, setOperationError]
+    [requireToken, isCurrentSession, setOperationError]
   );
 
   const clearError = useCallback((operation?: SimulationHistoryOperation) => {
@@ -323,11 +394,15 @@ export function useSimulationHistory(idToken: string | null) {
   }, []);
 
   const clearDetail = useCallback(() => {
+    detailReqIdRef.current += 1;
+    setLoadingDetail(false);
     setSelectedDetail(null);
     setErrors((prev) => ({ ...prev, detail: null }));
   }, []);
 
   const clearComparison = useCallback(() => {
+    compareReqIdRef.current += 1;
+    setComparing(false);
     setComparison(null);
     setErrors((prev) => ({ ...prev, compare: null }));
   }, []);

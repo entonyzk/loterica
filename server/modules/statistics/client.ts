@@ -1,8 +1,11 @@
 import {
   MathEngineError,
+  buildPythonServiceAuthHeaders,
+  createPythonServiceAuthError,
   getMathEngineTimeoutMs,
   resolvePythonBaseUrl,
 } from '../math-bridge/client.ts';
+import { isPythonServiceAuthRejection } from '../math-bridge/service-auth.ts';
 
 export interface PythonStatisticsContestInput {
   contest_number: number;
@@ -29,6 +32,7 @@ export interface PythonStatisticsBasePayload {
 async function postPythonStatistics<T>(path: string, body: unknown): Promise<T> {
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = Math.max(getMathEngineTimeoutMs(), 15_000);
+  const authHeaders = buildPythonServiceAuthHeaders();
 
   let response: Response;
   try {
@@ -37,6 +41,7 @@ async function postPythonStatistics<T>(path: string, body: unknown): Promise<T> 
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -52,6 +57,10 @@ async function postPythonStatistics<T>(path: string, body: unknown): Promise<T> 
         : 'Motor estatístico Python indisponível no momento. Nenhuma estatística foi improvisada no navegador.',
       { cause: error }
     );
+  }
+
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
   }
 
   if (response.status === 422) {

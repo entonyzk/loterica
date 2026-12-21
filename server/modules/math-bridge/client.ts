@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  PYTHON_SERVICE_TOKEN_HEADER,
+  isPythonServiceAuthRejection,
+  resolvePythonServiceToken,
+} from './service-auth.ts';
 
 /**
  * Cliente de integração com o Motor Matemático em Python (FastAPI / NumPy / SciPy / Pandas)
@@ -513,14 +518,35 @@ export function resolvePythonBaseUrl(): string {
   }
 }
 
+export function buildPythonServiceAuthHeaders(): Record<string, string> {
+  const resolved = resolvePythonServiceToken();
+  if (!resolved.ok) {
+    throw new MathEngineError(resolved.code, 503, resolved.message);
+  }
+  return { [PYTHON_SERVICE_TOKEN_HEADER]: resolved.token };
+}
+
+export function createPythonServiceAuthError(status: number): MathEngineError {
+  console.error(`[math-bridge] Python service-to-service auth rejected (HTTP ${status}).`);
+  return new MathEngineError(
+    'MATH_ENGINE_AUTH_FAILED',
+    502,
+    'Falha de autenticação interna ao comunicar com o motor matemático Python.'
+  );
+}
+
 export async function checkPythonEngineHealth() {
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
+  const authHeaders = buildPythonServiceAuthHeaders();
 
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/health`, {
       method: 'GET',
+      headers: {
+        ...authHeaders,
+      },
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
@@ -536,6 +562,10 @@ export async function checkPythonEngineHealth() {
         : 'Motor matemático Python indisponível no momento.',
       { cause: error }
     );
+  }
+
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
   }
 
   if (!response.ok) {
@@ -577,6 +607,7 @@ export async function requestPythonTheoreticalProbability(params: {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
+  const authHeaders = buildPythonServiceAuthHeaders();
 
   let response: Response;
   try {
@@ -585,6 +616,7 @@ export async function requestPythonTheoreticalProbability(params: {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify({
         lottery_code: params.lotteryCode,
@@ -618,6 +650,10 @@ export async function requestPythonTheoreticalProbability(params: {
         ? errBody.detail
         : 'Parâmetros rejeitados pelo motor matemático Python.'
     );
+  }
+
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
   }
 
   if (!response.ok) {
@@ -991,6 +1027,7 @@ export async function requestPythonSpecializedProbability(params: {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
+  const authHeaders = buildPythonServiceAuthHeaders();
 
   let response: Response;
   try {
@@ -999,6 +1036,7 @@ export async function requestPythonSpecializedProbability(params: {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify({
         lottery_code: params.lotteryCode,
@@ -1037,6 +1075,10 @@ export async function requestPythonSpecializedProbability(params: {
         : 'Motor matemático Python indisponível no momento.',
       { cause: error }
     );
+  }
+
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
   }
 
   if (response.status === 404) {

@@ -1,12 +1,15 @@
 import { z } from 'zod';
 import {
   MathEngineError,
+  buildPythonServiceAuthHeaders,
+  createPythonServiceAuthError,
   exactCombinationsBigInt,
   gcdBigInt,
   getMathEngineTimeoutMs,
   resolvePythonBaseUrl,
   validateCombinatorialParams,
 } from './client.ts';
+import { isPythonServiceAuthRejection } from './service-auth.ts';
 
 export type GenerationMethod =
   | 'exhaustive'
@@ -812,6 +815,7 @@ async function postPythonCombinationsEndpoint<T>(
 ): Promise<T> {
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
+  const authHeaders = buildPythonServiceAuthHeaders();
 
   let response: Response;
   try {
@@ -820,6 +824,7 @@ async function postPythonCombinationsEndpoint<T>(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -837,6 +842,10 @@ async function postPythonCombinationsEndpoint<T>(
         : 'Motor matemático Python indisponível. Nenhuma operação combinatória foi simulada localmente.',
       { cause: error }
     );
+  }
+
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
   }
 
   if (response.status === 404) {

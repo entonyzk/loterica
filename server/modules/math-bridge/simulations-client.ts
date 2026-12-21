@@ -1,9 +1,12 @@
 import { z } from 'zod';
 import {
   MathEngineError,
+  buildPythonServiceAuthHeaders,
+  createPythonServiceAuthError,
   getMathEngineSimulationTimeoutMs,
   resolvePythonBaseUrl,
 } from './client.ts';
+import { isPythonServiceAuthRejection } from './service-auth.ts';
 import type {
   TariffRecordHttpPayload,
   ValidatedSimulationModalityContext,
@@ -878,6 +881,7 @@ async function postPythonSimulationEndpoint<T>(
 ): Promise<T> {
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineSimulationTimeoutMs();
+  const authHeaders = buildPythonServiceAuthHeaders();
 
   let response: Response;
   try {
@@ -886,6 +890,7 @@ async function postPythonSimulationEndpoint<T>(
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -903,6 +908,10 @@ async function postPythonSimulationEndpoint<T>(
         : 'Motor matemático Python indisponível. Nenhuma simulação foi fabricada localmente.',
       { cause: error }
     );
+  }
+
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
   }
 
   if (response.status === 404) {

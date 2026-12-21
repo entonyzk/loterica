@@ -1,6 +1,8 @@
 """Ponto de entrada FastAPI para o Motor Matemático LOTUS AI (Execução Externa)."""
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from .core.service_auth import verify_service_token_headers
 from .combinations import (
     analyze_bet_set,
     analyze_constrained_universe,
@@ -66,6 +68,14 @@ app = FastAPI(
         "faixas de premiação, estudo de cobertura, geração controlada e comparação de estratégias."
     ),
 )
+
+
+@app.middleware("http")
+async def require_internal_service_token(request: Request, call_next):
+    ok, status_code, detail = verify_service_token_headers(request.headers)
+    if not ok:
+        return JSONResponse(status_code=status_code, content={"detail": detail})
+    return await call_next(request)
 
 
 @app.get("/health")

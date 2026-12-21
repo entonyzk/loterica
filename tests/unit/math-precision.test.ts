@@ -401,6 +401,7 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
 
       process.env.MATH_ENGINE_URL = stubUrl;
       process.env.MATH_ENGINE_TIMEOUT_MS = '150';
+      process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
 
       const requestBody = JSON.stringify({
         lotteryCode: 'mega-sena',
@@ -501,6 +502,7 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
     } finally {
       process.env.MATH_ENGINE_URL = prevUrl;
       process.env.MATH_ENGINE_TIMEOUT_MS = prevTimeout;
+      delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
       if (pythonStub.listening) {
         await new Promise<void>((r) => pythonStub.close(() => r()));
       }
@@ -1297,6 +1299,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
 
       process.env.MATH_ENGINE_URL = stubUrl;
       process.env.MATH_ENGINE_TIMEOUT_MS = '250';
+      process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
 
       const reqBody = JSON.stringify({
         lotteryId: 1,
@@ -1410,6 +1413,7 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
     } finally {
       process.env.MATH_ENGINE_URL = prevUrl;
       process.env.MATH_ENGINE_TIMEOUT_MS = prevTimeout;
+      delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
       if (stub.listening) {
         await new Promise<void>((r) => stub.close(() => r()));
       }

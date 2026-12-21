@@ -1,6 +1,6 @@
 import http from 'node:http';
 import express from 'express';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server.ts';
 import {
   buildPythonHeavyMathRateLimiter,
@@ -237,11 +237,18 @@ function stubUser(role: 'user' | 'admin' | 'super_admin' = 'user', uid = 'uid-te
 
 describe('Etapa 5.5.1-A — Regressão F-05, F-06, F-07, F-08 e F-09', () => {
   const prevMathUrl = process.env.MATH_ENGINE_URL;
+  const prevServiceToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
+
+  beforeEach(() => {
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();
     if (prevMathUrl === undefined) delete process.env.MATH_ENGINE_URL;
     else process.env.MATH_ENGINE_URL = prevMathUrl;
+    if (prevServiceToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    else process.env.MATH_ENGINE_INTERNAL_TOKEN = prevServiceToken;
   });
 
   // --- F-05 ---

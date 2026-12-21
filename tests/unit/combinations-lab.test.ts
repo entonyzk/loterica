@@ -1,5 +1,5 @@
 import express from 'express';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMathRouter } from '../../server/modules/math-bridge/router.ts';
 import type { ModalityRuleRepository } from '../../server/modules/math-bridge/modality-validator.ts';
 import {
@@ -114,11 +114,18 @@ function stubAuthenticatedUser() {
 
 describe('Unitários — Etapa 3: Bridge Node.js e Auditoria Combinatória (BigInt)', () => {
   const originalUrl = process.env.MATH_ENGINE_URL;
+  const originalServiceToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
+
+  beforeEach(() => {
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
+  });
 
   afterEach(() => {
     vi.restoreAllMocks();
     if (originalUrl === undefined) delete process.env.MATH_ENGINE_URL;
     else process.env.MATH_ENGINE_URL = originalUrl;
+    if (originalServiceToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    else process.env.MATH_ENGINE_INTERNAL_TOKEN = originalServiceToken;
   });
 
   it('rejeita modalidade awaiting_rules e generic-reference nos endpoints da Etapa 3', async () => {

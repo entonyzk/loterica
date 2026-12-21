@@ -1,6 +1,6 @@
 import http from 'node:http';
 import express from 'express';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server.ts';
 import {
   SimulationConcurrencyGuard,
@@ -442,7 +442,12 @@ function buildTestExpressApp(
 describe('Unitários — Etapa 5.3 Fase 2: Bridge Node.js Monte Carlo e Laboratório de Cenários', () => {
   const originalMathUrl = process.env.MATH_ENGINE_URL;
   const originalSimTimeout = process.env.MATH_ENGINE_SIMULATION_TIMEOUT_MS;
+  const originalServiceToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
   const cleanupServers: Array<() => Promise<void>> = [];
+
+  beforeEach(() => {
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -454,6 +459,8 @@ describe('Unitários — Etapa 5.3 Fase 2: Bridge Node.js Monte Carlo e Laborat�
     else process.env.MATH_ENGINE_URL = originalMathUrl;
     if (originalSimTimeout === undefined) delete process.env.MATH_ENGINE_SIMULATION_TIMEOUT_MS;
     else process.env.MATH_ENGINE_SIMULATION_TIMEOUT_MS = originalSimTimeout;
+    if (originalServiceToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    else process.env.MATH_ENGINE_INTERNAL_TOKEN = originalServiceToken;
   });
 
   it('rejeita requisições sem token (401), token inválido (401) e conta suspensa (403)', async () => {

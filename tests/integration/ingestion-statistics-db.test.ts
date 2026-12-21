@@ -174,6 +174,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     }
 
     prevMathEngineUrl = process.env.MATH_ENGINE_URL;
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
 
     pyServer = http.createServer(async (req, res) => {
       try {
@@ -243,6 +244,7 @@ describe('Integração PostgreSQL — Ingestão Histórica, Divergências, Cache
     } else {
       process.env.MATH_ENGINE_URL = prevMathEngineUrl;
     }
+    delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
 
     if (testDbVerified) {
       await assertExclusiveDisposableTestDatabase();

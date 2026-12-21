@@ -279,6 +279,7 @@ describe('Integração — Fluxo Completo Monte Carlo e ScenarioLab (Node + Post
   let baseUrl = '';
   let testDbVerified = false;
   const originalMathUrl = process.env.MATH_ENGINE_URL;
+  const originalServiceToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
   const createdTestUids: string[] = [];
   const createdTestLotteryIds: number[] = [];
 
@@ -291,7 +292,9 @@ describe('Integração — Fluxo Completo Monte Carlo e ScenarioLab (Node + Post
     const configuredUrl = process.env.MATH_ENGINE_URL?.trim();
     if (configuredUrl) {
       try {
+        const probeToken = process.env.MATH_ENGINE_INTERNAL_TOKEN?.trim();
         const health = await fetch(`${configuredUrl.replace(/\/+$/, '')}/health`, {
+          headers: probeToken ? { 'X-Lotus-Service-Token': probeToken } : undefined,
           signal: AbortSignal.timeout(1000),
         });
         useLivePython = health.ok;
@@ -316,6 +319,7 @@ describe('Integração — Fluxo Completo Monte Carlo e ScenarioLab (Node + Post
       );
       const pAddr = pythonFallbackServer.address() as { port: number };
       process.env.MATH_ENGINE_URL = `http://127.0.0.1:${pAddr.port}`;
+      process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
     }
 
     const app = createApp();
@@ -332,6 +336,8 @@ describe('Integração — Fluxo Completo Monte Carlo e ScenarioLab (Node + Post
     vi.restoreAllMocks();
     if (originalMathUrl === undefined) delete process.env.MATH_ENGINE_URL;
     else process.env.MATH_ENGINE_URL = originalMathUrl;
+    if (originalServiceToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    else process.env.MATH_ENGINE_INTERNAL_TOKEN = originalServiceToken;
 
     if (testDbVerified) {
       await assertExclusiveDisposableTestDatabase();

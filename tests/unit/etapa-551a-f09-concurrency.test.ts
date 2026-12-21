@@ -378,6 +378,7 @@ const ROUTES: RouteCase[] = [
 describe('Etapa 5.5.1-A Complemento (F-09) — Concorrência em /python/theoretical e /python/specialized', () => {
   const prevUrl = process.env.MATH_ENGINE_URL;
   const prevTimeout = process.env.MATH_ENGINE_TIMEOUT_MS;
+  const prevToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -385,6 +386,8 @@ describe('Etapa 5.5.1-A Complemento (F-09) — Concorrência em /python/theoreti
     else process.env.MATH_ENGINE_URL = prevUrl;
     if (prevTimeout === undefined) delete process.env.MATH_ENGINE_TIMEOUT_MS;
     else process.env.MATH_ENGINE_TIMEOUT_MS = prevTimeout;
+    if (prevToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    else process.env.MATH_ENGINE_INTERNAL_TOKEN = prevToken;
   });
 
   for (const route of ROUTES) {
@@ -424,6 +427,7 @@ describe('Etapa 5.5.1-A Complemento (F-09) — Concorrência em /python/theoreti
         const stub = await listen(stubServer);
         process.env.MATH_ENGINE_URL = stub.baseUrl;
         process.env.MATH_ENGINE_TIMEOUT_MS = '3000';
+        process.env.MATH_ENGINE_INTERNAL_TOKEN = 'lotus-test-service-token-0123456789abcdef';
 
         const app = express();
         app.use(express.json());

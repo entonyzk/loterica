@@ -341,6 +341,7 @@ export function createMathRouter(
     '/python/theoretical',
     requireAuth,
     pythonMathLimiter,
+    pythonConcurrencyMiddleware,
     validateBody(theoreticalRequestSchema),
     async (req, res) => {
     try {
@@ -384,6 +385,7 @@ export function createMathRouter(
     '/python/specialized',
     requireAuth,
     pythonMathLimiter,
+    pythonConcurrencyMiddleware,
     validateBody(specializedRequestSchema),
     async (req, res) => {
     try {

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  Archive,
   BarChart3,
   Cpu,
   Grid,
@@ -22,6 +23,7 @@ import { CombinationsLabView } from './modules/combinations/CombinationsLabView'
 import { HistoryView } from './modules/contests/HistoryView';
 import { LotteriesView } from './modules/lotteries/LotteriesView';
 import { MathLabView } from './modules/probabilities/MathLabView';
+import { SimulationHistoryView } from './modules/simulations/SimulationHistoryView';
 import { SimulationsView } from './modules/simulations/SimulationsView';
 import { StatisticsLabView } from './modules/statistics/StatisticsLabView';
 import { LotusLogo } from './modules/ui/LotusLogo';
@@ -45,6 +47,7 @@ const MAIN_MENU: MenuItem[] = [
   { id: 'laboratorio', label: 'Laboratório matemático', icon: Cpu },
   { id: 'combinacoes', label: 'Laboratório de Combinações', icon: Sigma },
   { id: 'simulador', label: 'Simulador', icon: Activity },
+  { id: 'historico-simulacoes', label: 'Histórico de simulações', icon: Archive },
   { id: 'gerador', label: 'Gerador de jogos', icon: Sparkles, planned: true },
   { id: 'fechamentos', label: 'Fechamentos', icon: Grid, planned: true },
   { id: 'historico', label: 'Histórico', icon: History },
@@ -290,7 +293,12 @@ const LotusShell: React.FC = () => {
             {activeSection === 'estatisticas' && (
               <StatisticsLabView onNavigate={navigateTo} />
             )}
-            {activeSection === 'simulador' && <SimulationsView />}
+            {activeSection === 'simulador' && (
+              <SimulationsView onOpenHistory={() => navigateTo('historico-simulacoes')} />
+            )}
+            {activeSection === 'historico-simulacoes' && (
+              <SimulationHistoryView onNavigate={navigateTo} />
+            )}
             {activeSection === 'gerador' && (
               <PlannedModuleView spec={PLANNED_MODULES.gerador} />
             )}

@@ -7,6 +7,7 @@ import {
   ParityComparisonChart,
 } from './SimulationCharts';
 import { ReproducibilityAuditCard } from './ReproducibilityAuditCard';
+import { SaveSimulationPanel } from './SaveSimulationPanel';
 import type {
   ConfidenceLevelOption,
   ModalityBounds,
@@ -33,6 +34,7 @@ interface MonteCarloSimulatorProps {
   idToken: string | null;
   isAdmin: boolean;
   onRequireAuth: () => void;
+  onOpenHistory?: () => void;
 }
 
 type BetEvaluationMode = 'none' | 'count' | 'bet';
@@ -45,6 +47,7 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
   idToken,
   isAdmin,
   onRequireAuth,
+  onOpenHistory,
 }) => {
   const [numSimulationsText, setNumSimulationsText] = useState('10000');
   const [batchSizeText, setBatchSizeText] = useState('');
@@ -573,6 +576,15 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
 
       {result && (
         <div className="space-y-6">
+          <SaveSimulationPanel
+            engineExecutionId={result.metadata.execution_id}
+            simulationKind="monte_carlo"
+            lotteryName={bounds.lotteryName}
+            idToken={idToken}
+            onRequireAuth={onRequireAuth}
+            onOpenHistory={onOpenHistory}
+          />
+
           {/* KPIs da Execução */}
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-white/8 bg-[#12141A] p-4">

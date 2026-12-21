@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, ChevronDown, ChevronUp, GitCompare, Play } from 'lucide-react';
 import { ConfigurationsEditor } from './ConfigurationsEditor';
 import { ReproducibilityAuditCard } from './ReproducibilityAuditCard';
+import { SaveSimulationPanel } from './SaveSimulationPanel';
 import { CompareConfigMetricsChart, HitDistributionComparisonChart } from './SimulationCharts';
 import type {
   ConfidenceLevelOption,
@@ -31,6 +32,7 @@ interface MonteCarloComparatorProps {
   idToken: string | null;
   isAdmin: boolean;
   onRequireAuth: () => void;
+  onOpenHistory?: () => void;
 }
 
 const COMPARE_PRESETS = [1_000, 10_000, 50_000, 100_000, 250_000];
@@ -40,6 +42,7 @@ export const MonteCarloComparator: React.FC<MonteCarloComparatorProps> = ({
   idToken,
   isAdmin,
   onRequireAuth,
+  onOpenHistory,
 }) => {
   const [drafts, setDrafts] = useState<SimulationConfigDraft[]>(() =>
     buildDefaultCompareDrafts(bounds)
@@ -422,6 +425,15 @@ export const MonteCarloComparator: React.FC<MonteCarloComparatorProps> = ({
 
       {result && (
         <div className="space-y-6">
+          <SaveSimulationPanel
+            engineExecutionId={result.comparison_id}
+            simulationKind="compare"
+            lotteryName={bounds.lotteryName}
+            idToken={idToken}
+            onRequireAuth={onRequireAuth}
+            onOpenHistory={onOpenHistory}
+          />
+
           <section className="rounded-xl border border-white/8 bg-[#12141A] p-5 space-y-4">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>

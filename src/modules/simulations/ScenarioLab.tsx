@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, FlaskConical, Play, ShieldAlert } from 'lucide-react';
 import { ConfigurationsEditor } from './ConfigurationsEditor';
 import { ReproducibilityAuditCard } from './ReproducibilityAuditCard';
+import { SaveSimulationPanel } from './SaveSimulationPanel';
 import { ScenarioCostCoverageChart } from './SimulationCharts';
 import type {
   CatalogTariffVersion,
@@ -36,6 +37,7 @@ interface ScenarioLabProps {
   idToken: string | null;
   isAdmin: boolean;
   onRequireAuth: () => void;
+  onOpenHistory?: () => void;
 }
 
 const SCENARIO_PRESETS = [1_000, 10_000, 50_000, 100_000, 250_000];
@@ -46,6 +48,7 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
   idToken,
   isAdmin,
   onRequireAuth,
+  onOpenHistory,
 }) => {
   const [drafts, setDrafts] = useState<SimulationConfigDraft[]>(() =>
     buildDefaultCompareDrafts(bounds)
@@ -465,6 +468,15 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
 
       {result && (
         <div className="space-y-6">
+          <SaveSimulationPanel
+            engineExecutionId={result.comparison_id}
+            simulationKind="scenario_lab"
+            lotteryName={bounds.lotteryName}
+            idToken={idToken}
+            onRequireAuth={onRequireAuth}
+            onOpenHistory={onOpenHistory}
+          />
+
           {/* 1. Comparativo Teórico vs Simulado */}
           <section className="rounded-xl border border-white/8 bg-[#12141A] p-5 space-y-4">
             <div>

@@ -9,6 +9,7 @@ export type NavSectionId =
   | 'laboratorio'
   | 'combinacoes'
   | 'simulador'
+  | 'historico-simulacoes'
   | 'gerador'
   | 'fechamentos'
   | 'historico'

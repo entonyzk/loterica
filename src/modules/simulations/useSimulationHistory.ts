@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   SimulationHistoryApiError,
   compareSimulationHistoryItems,
@@ -17,6 +17,32 @@ import type {
   SimulationHistorySummary,
   UpdateSimulationHistoryRequest,
 } from './history-types';
+
+export type SimulationHistoryOperation =
+  | 'list'
+  | 'detail'
+  | 'save'
+  | 'update'
+  | 'delete'
+  | 'compare';
+
+export interface SimulationHistoryErrors {
+  list: SimulationHistoryApiErrorInfo | null;
+  detail: SimulationHistoryApiErrorInfo | null;
+  save: SimulationHistoryApiErrorInfo | null;
+  update: SimulationHistoryApiErrorInfo | null;
+  delete: SimulationHistoryApiErrorInfo | null;
+  compare: SimulationHistoryApiErrorInfo | null;
+}
+
+const EMPTY_ERRORS: SimulationHistoryErrors = {
+  list: null,
+  detail: null,
+  save: null,
+  update: null,
+  delete: null,
+  compare: null,
+};
 
 function toErrorInfo(error: unknown): SimulationHistoryApiErrorInfo {
   if (error instanceof SimulationHistoryApiError) {
@@ -41,93 +67,170 @@ export function useSimulationHistory(idToken: string | null) {
   const [items, setItems] = useState<SimulationHistorySummary[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
+
   const [loadingList, setLoadingList] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [saving, setSaving] = useState(false);
   const [comparing, setComparing] = useState(false);
+  const [updatingIds, setUpdatingIds] = useState<string[]>([]);
+  const [deletingIds, setDeletingIds] = useState<string[]>([]);
+
   const [selectedDetail, setSelectedDetail] = useState<SimulationHistoryDetail | null>(null);
   const [comparison, setComparison] = useState<SimulationHistoryCompareResponse | null>(null);
-  const [error, setError] = useState<SimulationHistoryApiErrorInfo | null>(null);
+  const [errors, setErrors] = useState<SimulationHistoryErrors>(EMPTY_ERRORS);
+  const [lastError, setLastError] = useState<SimulationHistoryApiErrorInfo | null>(null);
 
-  const requireToken = useCallback((): string => {
-    if (!idToken) {
-      const info: SimulationHistoryApiErrorInfo = {
-        status: 401,
-        code: 'UNAUTHORIZED',
-        message: 'Faça login para gerenciar o histórico de simulações.',
-      };
-      setError(info);
-      throw new SimulationHistoryApiError(info);
+  const savingExecIdsRef = useRef<Set<string>>(new Set());
+  const updatingIdsRef = useRef<Set<string>>(new Set());
+  const deletingIdsRef = useRef<Set<string>>(new Set());
+  const prevTokenRef = useRef<string | null>(idToken);
+
+  const setOperationError = useCallback(
+    (operation: SimulationHistoryOperation, info: SimulationHistoryApiErrorInfo | null) => {
+      setErrors((prev) => ({ ...prev, [operation]: info }));
+      if (info !== null) {
+        setLastError(info);
+      }
+    },
+    []
+  );
+
+  // Isola o estado em memória quando o usuário faz logout ou troca de sessão.
+  useEffect(() => {
+    if (prevTokenRef.current !== idToken) {
+      prevTokenRef.current = idToken;
+      setItems([]);
+      setNextCursor(null);
+      setHasMore(false);
+      setSelectedDetail(null);
+      setComparison(null);
+      setErrors(EMPTY_ERRORS);
+      setLastError(null);
+      setLoadingList(false);
+      setLoadingMore(false);
+      setLoadingDetail(false);
+      setSaving(false);
+      setComparing(false);
+      setUpdatingIds([]);
+      setDeletingIds([]);
+      savingExecIdsRef.current.clear();
+      updatingIdsRef.current.clear();
+      deletingIdsRef.current.clear();
     }
-    return idToken;
   }, [idToken]);
+
+  const requireToken = useCallback(
+    (operation: SimulationHistoryOperation): string => {
+      if (!idToken) {
+        const info: SimulationHistoryApiErrorInfo = {
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Faça login para gerenciar o histórico de simulações.',
+        };
+        setOperationError(operation, info);
+        throw new SimulationHistoryApiError(info);
+      }
+      return idToken;
+    },
+    [idToken, setOperationError]
+  );
 
   const loadList = useCallback(
     async (filters: ListSimulationHistoryFilters = {}, append = false) => {
-      const token = requireToken();
-      setLoadingList(true);
-      setError(null);
+      const token = requireToken('list');
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingList(true);
+      }
+      setOperationError('list', null);
       try {
         const res = await fetchSimulationHistoryList(token, filters);
-        setItems((prev) => (append ? [...prev, ...res.items] : res.items));
+        setItems((prev) => {
+          if (!append) return res.items;
+          const existing = new Set(prev.map((item) => item.publicId));
+          const merged = [...prev];
+          for (const entry of res.items) {
+            if (!existing.has(entry.publicId)) {
+              merged.push(entry);
+            }
+          }
+          return merged;
+        });
         setNextCursor(res.nextCursor);
         setHasMore(res.hasMore);
         return res;
       } catch (err) {
         const info = toErrorInfo(err);
-        setError(info);
+        setOperationError('list', info);
         throw err;
       } finally {
-        setLoadingList(false);
+        if (append) {
+          setLoadingMore(false);
+        } else {
+          setLoadingList(false);
+        }
       }
     },
-    [requireToken]
+    [requireToken, setOperationError]
   );
 
   const loadDetail = useCallback(
     async (publicId: string) => {
-      const token = requireToken();
+      const token = requireToken('detail');
       setLoadingDetail(true);
-      setError(null);
+      setOperationError('detail', null);
       try {
         const detail = await fetchSimulationHistoryDetail(token, publicId);
         setSelectedDetail(detail);
         return detail;
       } catch (err) {
         const info = toErrorInfo(err);
-        setError(info);
+        setOperationError('detail', info);
+        setSelectedDetail(null);
         throw err;
       } finally {
         setLoadingDetail(false);
       }
     },
-    [requireToken]
+    [requireToken, setOperationError]
   );
 
   const save = useCallback(
     async (input: SaveSimulationHistoryRequest) => {
-      const token = requireToken();
+      const token = requireToken('save');
+      if (savingExecIdsRef.current.has(input.engineExecutionId)) {
+        return null;
+      }
+      savingExecIdsRef.current.add(input.engineExecutionId);
       setSaving(true);
-      setError(null);
+      setOperationError('save', null);
       try {
         const saved = await saveSimulationHistory(token, input);
         setItems((prev) => [saved, ...prev.filter((item) => item.publicId !== saved.publicId)]);
         return saved;
       } catch (err) {
         const info = toErrorInfo(err);
-        setError(info);
+        setOperationError('save', info);
         throw err;
       } finally {
-        setSaving(false);
+        savingExecIdsRef.current.delete(input.engineExecutionId);
+        setSaving(savingExecIdsRef.current.size > 0);
       }
     },
-    [requireToken]
+    [requireToken, setOperationError]
   );
 
   const updateMetadata = useCallback(
     async (publicId: string, input: UpdateSimulationHistoryRequest) => {
-      const token = requireToken();
-      setError(null);
+      const token = requireToken('update');
+      if (updatingIdsRef.current.has(publicId)) {
+        return null;
+      }
+      updatingIdsRef.current.add(publicId);
+      setUpdatingIds(Array.from(updatingIdsRef.current));
+      setOperationError('update', null);
       try {
         const updated = await updateSimulationHistoryMetadata(token, publicId, input);
         setItems((prev) =>
@@ -136,69 +239,119 @@ export function useSimulationHistory(idToken: string | null) {
         setSelectedDetail((prev) =>
           prev && prev.publicId === updated.publicId ? { ...prev, ...updated } : prev
         );
+        setComparison((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((item) =>
+                  item.publicId === updated.publicId ? updated : item
+                ),
+              }
+            : null
+        );
         return updated;
       } catch (err) {
         const info = toErrorInfo(err);
-        setError(info);
+        setOperationError('update', info);
         throw err;
       } finally {
-        // noop
+        updatingIdsRef.current.delete(publicId);
+        setUpdatingIds(Array.from(updatingIdsRef.current));
       }
     },
-    [requireToken]
+    [requireToken, setOperationError]
   );
 
   const remove = useCallback(
     async (publicId: string) => {
-      const token = requireToken();
-      setError(null);
+      const token = requireToken('delete');
+      if (deletingIdsRef.current.has(publicId)) {
+        return null;
+      }
+      deletingIdsRef.current.add(publicId);
+      setDeletingIds(Array.from(deletingIdsRef.current));
+      setOperationError('delete', null);
       try {
         const deleted = await deleteSimulationHistoryItem(token, publicId);
         setItems((prev) => prev.filter((item) => item.publicId !== publicId));
         setSelectedDetail((prev) => (prev && prev.publicId === publicId ? null : prev));
+        setComparison((prev) =>
+          prev && prev.items.some((item) => item.publicId === publicId) ? null : prev
+        );
         return deleted;
       } catch (err) {
         const info = toErrorInfo(err);
-        setError(info);
+        setOperationError('delete', info);
         throw err;
+      } finally {
+        deletingIdsRef.current.delete(publicId);
+        setDeletingIds(Array.from(deletingIdsRef.current));
       }
     },
-    [requireToken]
+    [requireToken, setOperationError]
   );
 
   const compare = useCallback(
     async (publicIds: string[]) => {
-      const token = requireToken();
+      const token = requireToken('compare');
       setComparing(true);
-      setError(null);
+      setOperationError('compare', null);
       try {
         const res = await compareSimulationHistoryItems(token, publicIds);
         setComparison(res);
         return res;
       } catch (err) {
         const info = toErrorInfo(err);
-        setError(info);
+        setOperationError('compare', info);
+        setComparison(null);
         throw err;
       } finally {
         setComparing(false);
       }
     },
-    [requireToken]
+    [requireToken, setOperationError]
   );
 
-  const clearError = useCallback(() => setError(null), []);
+  const clearError = useCallback((operation?: SimulationHistoryOperation) => {
+    if (!operation) {
+      setErrors(EMPTY_ERRORS);
+      setLastError(null);
+      return;
+    }
+    setErrors((prev) => ({ ...prev, [operation]: null }));
+    setLastError(null);
+  }, []);
+
+  const clearDetail = useCallback(() => {
+    setSelectedDetail(null);
+    setErrors((prev) => ({ ...prev, detail: null }));
+  }, []);
+
+  const clearComparison = useCallback(() => {
+    setComparison(null);
+    setErrors((prev) => ({ ...prev, compare: null }));
+  }, []);
+
+  const updating = updatingIds.length > 0;
+  const deleting = deletingIds.length > 0;
 
   return {
     items,
     nextCursor,
     hasMore,
     loadingList,
+    loadingMore,
     loadingDetail,
     saving,
+    updating,
+    deleting,
+    updatingIds,
+    deletingIds,
     comparing,
     selectedDetail,
     comparison,
-    error,
+    errors,
+    error: lastError,
     loadList,
     loadDetail,
     save,
@@ -206,5 +359,7 @@ export function useSimulationHistory(idToken: string | null) {
     remove,
     compare,
     clearError,
+    clearDetail,
+    clearComparison,
   };
 }

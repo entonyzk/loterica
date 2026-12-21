@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, AlertCircle, FlaskConical, GitCompare, Lock, ShieldCheck } from 'lucide-react';
+import { Activity, AlertCircle, FlaskConical, GitCompare, History, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { MonteCarloComparator } from './MonteCarloComparator';
 import { MonteCarloSimulator } from './MonteCarloSimulator';
@@ -12,7 +12,11 @@ import type {
 } from './simulation-types';
 import { extractModalityBounds, isLotterySupportedForSimulation } from './simulation-utils';
 
-export const SimulationsView: React.FC = () => {
+export interface SimulationsViewProps {
+  onOpenHistory?: () => void;
+}
+
+export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory }) => {
   const { firebaseUser, profile, idToken, loading: authLoading, signInWithGoogle } = useAuth();
 
   const [activeTab, setActiveTab] = useState<SimulationSubModuleId>('simulator');
@@ -168,12 +172,24 @@ export const SimulationsView: React.FC = () => {
               probabilidade matemática de concursos futuros em sorteios justos e independentes.
             </span>
           </div>
-          {bounds && (
-            <span className="font-mono-tabular text-neutral-300 whitespace-nowrap">
-              Universo {bounds.universeMin}..{bounds.universeMax} · Sorteio {bounds.drawnCount} ·
-              Escolha {bounds.minNumbersToChoose}..{bounds.maxNumbersToChoose}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {bounds && (
+              <span className="font-mono-tabular text-neutral-300 whitespace-nowrap">
+                Universo {bounds.universeMin}..{bounds.universeMax} · Sorteio {bounds.drawnCount} ·
+                Escolha {bounds.minNumbersToChoose}..{bounds.maxNumbersToChoose}
+              </span>
+            )}
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/12 bg-[#0D0F14] px-3 py-1.5 text-xs font-medium text-neutral-200 hover:border-[#D4AF37]/50 hover:text-white cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <History className="h-3.5 w-3.5 text-[#E5C158]" aria-hidden="true" />
+                <span>Histórico de simulações</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {unavailableLotteries.length > 0 && (
@@ -276,6 +292,7 @@ export const SimulationsView: React.FC = () => {
               idToken={idToken}
               isAdmin={isAdmin}
               onRequireAuth={handleRequireAuth}
+              onOpenHistory={onOpenHistory}
             />
           )}
           {activeTab === 'comparator' && (
@@ -284,6 +301,7 @@ export const SimulationsView: React.FC = () => {
               idToken={idToken}
               isAdmin={isAdmin}
               onRequireAuth={handleRequireAuth}
+              onOpenHistory={onOpenHistory}
             />
           )}
           {activeTab === 'scenario-lab' && (
@@ -293,6 +311,7 @@ export const SimulationsView: React.FC = () => {
               idToken={idToken}
               isAdmin={isAdmin}
               onRequireAuth={handleRequireAuth}
+              onOpenHistory={onOpenHistory}
             />
           )}
         </div>

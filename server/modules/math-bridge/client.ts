@@ -5,6 +5,7 @@ import {
   resolvePythonServiceToken,
 } from './service-auth.ts';
 import {
+  ClientDisconnectedError,
   ConcurrencyLeaseLostError,
   createLinkedAbortSignal,
 } from '../shared-state/pg-concurrency-guard.ts';
@@ -635,7 +636,7 @@ export async function requestPythonTheoreticalProbability(params: {
   } catch (error) {
     if (linked.wasExternalAbort()) {
       const reason = params.signal?.reason;
-      if (reason instanceof ConcurrencyLeaseLostError) {
+      if (reason instanceof ClientDisconnectedError || reason instanceof ConcurrencyLeaseLostError) {
         throw reason;
       }
       throw new ConcurrencyLeaseLostError(
@@ -1086,7 +1087,7 @@ export async function requestPythonSpecializedProbability(params: {
   } catch (error) {
     if (linked.wasExternalAbort()) {
       const reason = params.signal?.reason;
-      if (reason instanceof ConcurrencyLeaseLostError) {
+      if (reason instanceof ClientDisconnectedError || reason instanceof ConcurrencyLeaseLostError) {
         throw reason;
       }
       throw new ConcurrencyLeaseLostError(

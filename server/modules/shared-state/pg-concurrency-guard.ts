@@ -143,9 +143,61 @@ function sanitizeHeartbeatError(error: unknown): string {
     .slice(0, 200);
 }
 
+export class ClientDisconnectedError extends Error {
+  public readonly statusCode = 499;
+  public readonly code = 'CLIENT_DISCONNECTED';
+
+  constructor(
+    message = 'Cliente desconectou antes da conclusão da operação matemática.',
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+    this.name = 'ClientDisconnectedError';
+  }
+}
+
 /**
- * Cria um AbortSignal combinado entre timeout local e um sinal externo (ex.: perda de lease),
- * garantindo remoção de listeners ao final para evitar vazamento de memória.
+ * Combina múltiplos AbortSignals em um único sinal derivado, preservando o motivo
+ * do primeiro aborto e garantindo remoção integral de listeners em `cleanup()`.
+ */
+export function combineAbortSignals(
+  signals: Array<AbortSignal | undefined>
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const activeSignals = signals.filter((s): s is AbortSignal => Boolean(s));
+
+  for (const sig of activeSignals) {
+    if (sig.aborted) {
+      controller.abort(sig.reason);
+      return { signal: controller.signal, cleanup: () => undefined };
+    }
+  }
+
+  const registrations: Array<{ sig: AbortSignal; listener: () => void }> = [];
+  for (const sig of activeSignals) {
+    const listener = () => {
+      if (!controller.signal.aborted) {
+        controller.abort(sig.reason);
+      }
+    };
+    sig.addEventListener('abort', listener, { once: true });
+    registrations.push({ sig, listener });
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      for (const { sig, listener } of registrations) {
+        sig.removeEventListener('abort', listener);
+      }
+      registrations.length = 0;
+    },
+  };
+}
+
+/**
+ * Cria um AbortSignal combinado entre timeout local e um sinal externo (ex.: perda de lease ou
+ * desconexão prematura do cliente), garantindo remoção de listeners ao final para evitar vazamentos.
  */
 export function createLinkedAbortSignal(
   timeoutMs: number,

@@ -11,9 +11,11 @@ import {
 } from '../../../src/modules/probabilities/specialized.ts';
 import { validateBody } from '../../middleware/validate.ts';
 import {
+  ClientDisconnectedError,
   ConcurrencyLeaseLostError,
   ConcurrencyStorageError,
   PgSimulationConcurrencyGuard,
+  combineAbortSignals,
   type ConcurrencyGuardLike,
   type ConcurrencyLeaseHandle,
 } from '../shared-state/pg-concurrency-guard.ts';
@@ -171,20 +173,54 @@ export interface CreateMathRouterOptions {
   pythonHeavyRateLimiter?: RequestHandler;
 }
 
-interface LeaseAwareAuthRequest extends AuthRequest {
-  concurrencyLease?: ConcurrencyLeaseHandle;
+export interface ConcurrencyExecutionContext {
+  readonly lease?: ConcurrencyLeaseHandle;
+  readonly signal: AbortSignal;
+  readonly clientDisconnected: boolean;
+  readonly isCancelled: boolean;
+  assertActive(): void;
+  run<T>(operation: () => Promise<T>): Promise<T>;
 }
 
-function handleLeaseLostIfThrown(error: unknown, res: Response): boolean {
+interface LeaseAwareAuthRequest extends AuthRequest {
+  concurrencyLease?: ConcurrencyLeaseHandle;
+  concurrencyContext?: ConcurrencyExecutionContext;
+}
+
+function canWriteResponse(res: Response): boolean {
+  return !res.headersSent && !res.writableEnded && !res.destroyed;
+}
+
+function handleCancellationIfThrown(error: unknown, res: Response): boolean {
+  if (error instanceof ClientDisconnectedError) {
+    return true;
+  }
   if (error instanceof ConcurrencyLeaseLostError) {
-    res.status(error.statusCode).json({
-      error: error.code,
-      reason: error.reason,
-      message: error.message,
-    });
+    if (canWriteResponse(res)) {
+      res.status(error.statusCode).json({
+        error: error.code,
+        reason: error.reason,
+        message: error.message,
+      });
+    }
     return true;
   }
   return false;
+}
+
+function withConcurrencyLifecycle(
+  handler: (req: LeaseAwareAuthRequest, res: Response) => Promise<unknown>
+): RequestHandler {
+  return async (req: LeaseAwareAuthRequest, res: Response) => {
+    const ctx = req.concurrencyContext;
+    if (!ctx) {
+      await handler(req, res);
+      return;
+    }
+    await ctx.run(async () => {
+      await handler(req, res);
+    });
+  };
 }
 
 function createConcurrencyMiddleware(guard: ConcurrencyGuardLike): RequestHandler {
@@ -225,22 +261,126 @@ function createConcurrencyMiddleware(guard: ConcurrencyGuardLike): RequestHandle
 
     const lease: ConcurrencyLeaseHandle | undefined =
       'lease' in acquired ? acquired.lease : undefined;
-    req.concurrencyLease = lease;
+    const disconnectController = new AbortController();
+    const combined = combineAbortSignals([lease?.signal, disconnectController.signal]);
 
-    let released = false;
-    const releaseOnce = () => {
-      if (released) return;
-      released = true;
-      void Promise.resolve(guard.release(uid, lease)).catch(() => undefined);
+    let releasePromise: Promise<void> | null = null;
+    let listenersCleaned = false;
+    let responseFinished = false;
+    let clientDisconnected = false;
+    let activeOperations = 0;
+
+    const cleanupListeners = () => {
+      if (listenersCleaned) return;
+      listenersCleaned = true;
+      res.removeListener('finish', onFinish);
+      res.removeListener('close', onClose);
+      req.removeListener('aborted', onAborted);
+      combined.cleanup();
     };
 
-    if (res.writableEnded || res.destroyed) {
-      releaseOnce();
+    const releaseOnce = (): Promise<void> => {
+      if (releasePromise) return releasePromise;
+      cleanupListeners();
+      releasePromise = Promise.resolve()
+        .then(() => guard.release(uid, lease))
+        .catch(() => undefined);
+      return releasePromise;
+    };
+
+    const triggerPrematureDisconnect = () => {
+      if (responseFinished || res.writableEnded || res.writableFinished) {
+        return;
+      }
+      if (!clientDisconnected) {
+        clientDisconnected = true;
+        if (!disconnectController.signal.aborted) {
+          disconnectController.abort(new ClientDisconnectedError());
+        }
+      }
+      // Só libera imediatamente se nenhuma operação protegida estiver ativa;
+      // caso contrário, mantém o lease até o finally da operação concluir/cancelar.
+      if (activeOperations === 0) {
+        void releaseOnce();
+      }
+    };
+
+    const onFinish = () => {
+      responseFinished = true;
+      if (activeOperations === 0) {
+        void releaseOnce();
+      } else {
+        res.removeListener('close', onClose);
+        req.removeListener('aborted', onAborted);
+      }
+    };
+
+    const onClose = () => {
+      if (responseFinished || res.writableEnded || res.writableFinished) {
+        if (activeOperations === 0) {
+          void releaseOnce();
+        }
+        return;
+      }
+      triggerPrematureDisconnect();
+    };
+
+    const onAborted = () => {
+      triggerPrematureDisconnect();
+    };
+
+    const executionContext: ConcurrencyExecutionContext = {
+      lease,
+      signal: combined.signal,
+      get clientDisconnected() {
+        return clientDisconnected;
+      },
+      get isCancelled() {
+        return clientDisconnected || Boolean(lease?.isLost) || combined.signal.aborted;
+      },
+      assertActive() {
+        if (clientDisconnected || disconnectController.signal.aborted) {
+          throw new ClientDisconnectedError();
+        }
+        lease?.assertHealthy();
+      },
+      async run<T>(operation: () => Promise<T>): Promise<T> {
+        if (clientDisconnected || disconnectController.signal.aborted) {
+          await releaseOnce();
+          throw new ClientDisconnectedError();
+        }
+        activeOperations += 1;
+        try {
+          return await operation();
+        } finally {
+          activeOperations -= 1;
+          if (
+            activeOperations === 0 &&
+            (clientDisconnected || responseFinished || res.writableEnded || res.writableFinished)
+          ) {
+            await releaseOnce();
+          }
+        }
+      },
+    };
+
+    req.concurrencyLease = lease;
+    req.concurrencyContext = executionContext;
+
+    if (res.writableEnded || res.writableFinished) {
+      responseFinished = true;
+      await releaseOnce();
       return;
     }
 
-    res.once('finish', releaseOnce);
-    res.once('close', releaseOnce);
+    if (res.destroyed || req.aborted) {
+      triggerPrematureDisconnect();
+      return;
+    }
+
+    res.once('finish', onFinish);
+    res.once('close', onClose);
+    req.once('aborted', onAborted);
     return next();
   };
 }
@@ -405,45 +545,48 @@ export function createMathRouter(
     pythonMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(theoreticalRequestSchema),
-    async (req: LeaseAwareAuthRequest, res) => {
-    try {
-      const payload = req.body as z.infer<typeof theoreticalRequestSchema>;
-      const validated = await resolveAndValidateTheoreticalInput(payload, repository);
-      const lease = req.concurrencyLease;
-      lease?.assertHealthy();
-      const result = await requestPythonTheoreticalProbability({
-        lotteryCode: validated.lotteryCode,
-        universeSize: validated.universeSize,
-        drawnCount: validated.drawnCount,
-        chosenCount: validated.chosenCount,
-        signal: lease?.signal,
-      });
-      lease?.assertHealthy();
-      return res.json({
-        ...result,
-        modalityContext: validated.modalityContext,
-      });
-    } catch (error) {
-      if (handleLeaseLostIfThrown(error, res)) return;
-      if (error instanceof ModalityValidationError) {
-        return res.status(error.statusCode).json({
-          error: error.code,
-          message: error.message,
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof theoreticalRequestSchema>;
+        const ctx = req.concurrencyContext;
+        const validated = await resolveAndValidateTheoreticalInput(payload, repository);
+        ctx?.assertActive();
+        const result = await requestPythonTheoreticalProbability({
+          lotteryCode: validated.lotteryCode,
+          universeSize: validated.universeSize,
+          drawnCount: validated.drawnCount,
+          chosenCount: validated.chosenCount,
+          signal: ctx?.signal ?? req.concurrencyLease?.signal,
+        });
+        ctx?.assertActive();
+        if (!canWriteResponse(res)) return;
+        return res.json({
+          ...result,
+          modalityContext: validated.modalityContext,
+        });
+      } catch (error) {
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        if (error instanceof MathEngineError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        console.error('Unexpected error calling Python math engine:', error);
+        return res.status(503).json({
+          error: 'MATH_ENGINE_UNAVAILABLE',
+          message: 'Falha de comunicação com o motor matemático Python.',
         });
       }
-      if (error instanceof MathEngineError) {
-        return res.status(error.statusCode).json({
-          error: error.code,
-          message: error.message,
-        });
-      }
-      console.error('Unexpected error calling Python math engine:', error);
-      return res.status(503).json({
-        error: 'MATH_ENGINE_UNAVAILABLE',
-        message: 'Falha de comunicação com o motor matemático Python.',
-      });
-    }
-  });
+    })
+  );
 
   /**
    * Execução especializada via HTTP no microsserviço Python FastAPI (/v1/probabilities/specialized).
@@ -454,95 +597,98 @@ export function createMathRouter(
     pythonMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(specializedRequestSchema),
-    async (req: LeaseAwareAuthRequest, res) => {
-    try {
-      const payload = req.body as z.infer<typeof specializedRequestSchema>;
-      if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
-        return res.status(400).json({
-          error: 'GENERIC_CODE_NOT_ALLOWED',
-          message:
-            'A rota especializada aceita exclusivamente modalidades oficiais cadastradas. Utilize /api/math/python/theoretical para Parâmetros Livres.',
-        });
-      }
-      const validated = await resolveAndValidateTheoreticalInput(
-        { ...payload, mode: 'modality' },
-        repository
-      );
-      if (validated.modalityContext.mode !== 'modality') {
-        return res.status(400).json({
-          error: 'MODALITY_REQUIRED',
-          message: 'O cálculo especializado requer uma modalidade verificada.',
-        });
-      }
-      const ctx = validated.modalityContext;
-      let normalizedBets: number[][] | undefined;
-      if (payload.simpleBets) {
-        normalizedBets = validateExplicitSimpleBets(
-          payload.simpleBets,
-          ctx.universeSize,
-          ctx.drawnCount
-        );
-        if (
-          payload.simpleGamesCount !== undefined &&
-          payload.simpleGamesCount !== normalizedBets.length
-        ) {
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof specializedRequestSchema>;
+        if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
           return res.status(400).json({
-            error: 'SIMPLE_BETS_COUNT_MISMATCH',
-            message: `simpleGamesCount (${payload.simpleGamesCount}) diverge da quantidade de apostas informadas (${normalizedBets.length}).`,
+            error: 'GENERIC_CODE_NOT_ALLOWED',
+            message:
+              'A rota especializada aceita exclusivamente modalidades oficiais cadastradas. Utilize /api/math/python/theoretical para Parâmetros Livres.',
           });
         }
-      }
+        const validated = await resolveAndValidateTheoreticalInput(
+          { ...payload, mode: 'modality' },
+          repository
+        );
+        if (validated.modalityContext.mode !== 'modality') {
+          return res.status(400).json({
+            error: 'MODALITY_REQUIRED',
+            message: 'O cálculo especializado requer uma modalidade verificada.',
+          });
+        }
+        const ctx = validated.modalityContext;
+        let normalizedBets: number[][] | undefined;
+        if (payload.simpleBets) {
+          normalizedBets = validateExplicitSimpleBets(
+            payload.simpleBets,
+            ctx.universeSize,
+            ctx.drawnCount
+          );
+          if (
+            payload.simpleGamesCount !== undefined &&
+            payload.simpleGamesCount !== normalizedBets.length
+          ) {
+            return res.status(400).json({
+              error: 'SIMPLE_BETS_COUNT_MISMATCH',
+              message: `simpleGamesCount (${payload.simpleGamesCount}) diverge da quantidade de apostas informadas (${normalizedBets.length}).`,
+            });
+          }
+        }
 
-      const lease = req.concurrencyLease;
-      lease?.assertHealthy();
-      const result = await requestPythonSpecializedProbability({
-        lotteryCode: ctx.lotteryCode,
-        mathModelType: ctx.mathModelType,
-        universeSize: ctx.universeSize,
-        drawnCount: ctx.drawnCount,
-        chosenCount: ctx.chosenCount,
-        minNumbersToChoose: ctx.minNumbersToChoose,
-        maxNumbersToChoose: ctx.maxNumbersToChoose,
-        prizeTiers: ctx.prizeTiers,
-        simpleBetPriceCents: ctx.simpleBetPriceCents,
-        priceUpdatedAt: ctx.priceUpdatedAt,
-        priceSource: ctx.priceSource,
-        simpleGamesCount: payload.simpleGamesCount,
-        simpleBets: normalizedBets,
-        signal: lease?.signal,
-      });
-      lease?.assertHealthy();
-      return res.json({
-        ...result,
-        modalityContext: ctx,
-      });
-    } catch (error) {
-      if (handleLeaseLostIfThrown(error, res)) return;
-      if (error instanceof ModalityValidationError) {
-        return res.status(error.statusCode).json({
-          error: error.code,
-          message: error.message,
+        const execCtx = req.concurrencyContext;
+        execCtx?.assertActive();
+        const result = await requestPythonSpecializedProbability({
+          lotteryCode: ctx.lotteryCode,
+          mathModelType: ctx.mathModelType,
+          universeSize: ctx.universeSize,
+          drawnCount: ctx.drawnCount,
+          chosenCount: ctx.chosenCount,
+          minNumbersToChoose: ctx.minNumbersToChoose,
+          maxNumbersToChoose: ctx.maxNumbersToChoose,
+          prizeTiers: ctx.prizeTiers,
+          simpleBetPriceCents: ctx.simpleBetPriceCents,
+          priceUpdatedAt: ctx.priceUpdatedAt,
+          priceSource: ctx.priceSource,
+          simpleGamesCount: payload.simpleGamesCount,
+          simpleBets: normalizedBets,
+          signal: execCtx?.signal ?? req.concurrencyLease?.signal,
+        });
+        execCtx?.assertActive();
+        if (!canWriteResponse(res)) return;
+        return res.json({
+          ...result,
+          modalityContext: ctx,
+        });
+      } catch (error) {
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        if (error instanceof MathEngineError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        if (error instanceof Error && error.message.includes('Aposta simples')) {
+          return res.status(400).json({
+            error: 'COMBINATORIAL_VALIDATION_ERROR',
+            message: error.message,
+          });
+        }
+        console.error('Unexpected error calling Python specialized math engine:', error);
+        return res.status(503).json({
+          error: 'MATH_ENGINE_UNAVAILABLE',
+          message: 'Falha de comunicação com o motor matemático Python.',
         });
       }
-      if (error instanceof MathEngineError) {
-        return res.status(error.statusCode).json({
-          error: error.code,
-          message: error.message,
-        });
-      }
-      if (error instanceof Error && error.message.includes('Aposta simples')) {
-        return res.status(400).json({
-          error: 'COMBINATORIAL_VALIDATION_ERROR',
-          message: error.message,
-        });
-      }
-      console.error('Unexpected error calling Python specialized math engine:', error);
-      return res.status(503).json({
-        error: 'MATH_ENGINE_UNAVAILABLE',
-        message: 'Falha de comunicação com o motor matemático Python.',
-      });
-    }
-  });
+    })
+  );
 
   /**
    * Etapa 3 — Laboratório de Combinações: análise do espaço restrito, fixos/excluídos,
@@ -554,7 +700,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsAnalyzeRequestSchema),
-    async (req: LeaseAwareAuthRequest, res) => {
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsAnalyzeRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -575,8 +721,8 @@ export function createMathRouter(
           });
         }
         const ctx = validated.modalityContext;
-        const lease = req.concurrencyLease;
-        lease?.assertHealthy();
+        const execCtx = req.concurrencyContext;
+        execCtx?.assertActive();
         const result = await requestPythonCombinationsAnalyze({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -595,15 +741,17 @@ export function createMathRouter(
           desiredGamesCount: payload.desiredGamesCount,
           maxBudgetCents: payload.maxBudgetCents,
           bets: payload.bets,
-          signal: lease?.signal,
+          signal: execCtx?.signal ?? req.concurrencyLease?.signal,
         });
-        lease?.assertHealthy();
+        execCtx?.assertActive();
+        if (!canWriteResponse(res)) return;
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
-        if (handleLeaseLostIfThrown(error, res)) return;
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -616,7 +764,7 @@ export function createMathRouter(
           message: 'Falha de comunicação com o motor matemático Python.',
         });
       }
-    }
+    })
   );
 
   /**
@@ -628,7 +776,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsCoverageRequestSchema),
-    async (req: LeaseAwareAuthRequest, res) => {
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsCoverageRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -649,8 +797,8 @@ export function createMathRouter(
           });
         }
         const ctx = validated.modalityContext;
-        const lease = req.concurrencyLease;
-        lease?.assertHealthy();
+        const execCtx = req.concurrencyContext;
+        execCtx?.assertActive();
         const result = await requestPythonCombinationsCoverage({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -665,15 +813,17 @@ export function createMathRouter(
           poolNumbers: payload.poolNumbers,
           fixedNumbers: payload.fixedNumbers,
           excludedNumbers: payload.excludedNumbers,
-          signal: lease?.signal,
+          signal: execCtx?.signal ?? req.concurrencyLease?.signal,
         });
-        lease?.assertHealthy();
+        execCtx?.assertActive();
+        if (!canWriteResponse(res)) return;
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
-        if (handleLeaseLostIfThrown(error, res)) return;
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -686,7 +836,7 @@ export function createMathRouter(
           message: 'Falha de comunicação com o motor matemático Python.',
         });
       }
-    }
+    })
   );
 
   /**
@@ -698,7 +848,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsGenerateRequestSchema),
-    async (req: LeaseAwareAuthRequest, res) => {
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsGenerateRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -719,8 +869,8 @@ export function createMathRouter(
           });
         }
         const ctx = validated.modalityContext;
-        const lease = req.concurrencyLease;
-        lease?.assertHealthy();
+        const execCtx = req.concurrencyContext;
+        execCtx?.assertActive();
         const result = await requestPythonCombinationsGenerate({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -746,15 +896,17 @@ export function createMathRouter(
           minSum: payload.minSum,
           maxSum: payload.maxSum,
           maxConsecutive: payload.maxConsecutive,
-          signal: lease?.signal,
+          signal: execCtx?.signal ?? req.concurrencyLease?.signal,
         });
-        lease?.assertHealthy();
+        execCtx?.assertActive();
+        if (!canWriteResponse(res)) return;
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
-        if (handleLeaseLostIfThrown(error, res)) return;
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -767,7 +919,7 @@ export function createMathRouter(
           message: 'Falha de comunicação com o motor matemático Python.',
         });
       }
-    }
+    })
   );
 
   /**
@@ -779,7 +931,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsCompareRequestSchema),
-    async (req: LeaseAwareAuthRequest, res) => {
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsCompareRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -815,8 +967,8 @@ export function createMathRouter(
             });
           }
         }
-        const lease = req.concurrencyLease;
-        lease?.assertHealthy();
+        const execCtx = req.concurrencyContext;
+        execCtx?.assertActive();
         const result = await requestPythonCombinationsCompare({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -829,15 +981,17 @@ export function createMathRouter(
           priceUpdatedAt: ctx.priceUpdatedAt,
           priceSource: ctx.priceSource,
           strategies: payload.strategies,
-          signal: lease?.signal,
+          signal: execCtx?.signal ?? req.concurrencyLease?.signal,
         });
-        lease?.assertHealthy();
+        execCtx?.assertActive();
+        if (!canWriteResponse(res)) return;
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
-        if (handleLeaseLostIfThrown(error, res)) return;
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -850,7 +1004,7 @@ export function createMathRouter(
           message: 'Falha de comunicação com o motor matemático Python.',
         });
       }
-    }
+    })
   );
 
   return router;

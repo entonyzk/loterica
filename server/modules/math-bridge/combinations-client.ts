@@ -11,6 +11,7 @@ import {
 } from './client.ts';
 import { isPythonServiceAuthRejection } from './service-auth.ts';
 import {
+  ClientDisconnectedError,
   ConcurrencyLeaseLostError,
   createLinkedAbortSignal,
 } from '../shared-state/pg-concurrency-guard.ts';
@@ -838,7 +839,7 @@ async function postPythonCombinationsEndpoint<T>(
   } catch (error) {
     if (linked.wasExternalAbort()) {
       const reason = externalSignal?.reason;
-      if (reason instanceof ConcurrencyLeaseLostError) {
+      if (reason instanceof ClientDisconnectedError || reason instanceof ConcurrencyLeaseLostError) {
         throw reason;
       }
       throw new ConcurrencyLeaseLostError(

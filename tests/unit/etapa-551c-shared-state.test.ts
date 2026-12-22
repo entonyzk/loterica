@@ -1092,4 +1092,326 @@ describe('Etapa 5.5.1-C (F-01) — Estado compartilhado via PostgreSQL', () => {
     expect(await cacheA.set(k3, { v: 4 })).toBe(false);
     await expect(cacheA.invalidateLottery(1)).rejects.toThrow();
   });
+
+  it('em desconexão prematura, cancela chamada Python, mantém o lease até o término/cancelamento, bloqueia segunda instância e libera uma única vez', async () => {
+    const fakeDb = new FakeSharedPostgres();
+    const guardA = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 4,
+      maxPerUser: 1,
+      leaseTtlMs: 30_000,
+      poolFactory: () => fakeDb.asPool(),
+      enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
+    });
+    const guardB = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 4,
+      maxPerUser: 1,
+      leaseTtlMs: 30_000,
+      poolFactory: () => fakeDb.asPool(),
+      enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
+    });
+
+    const releaseSpy = vi.fn(
+      (
+        uid: string,
+        lease?: import('../../server/modules/shared-state/pg-concurrency-guard.ts').ConcurrencyLeaseHandle
+      ) => guardA.release(uid, lease)
+    );
+    const wrappedGuard = {
+      tryAcquire: (uid: string) => guardA.tryAcquire(uid),
+      release: releaseSpy,
+      getSnapshot: () => guardA.getSnapshot(),
+    };
+
+    const prevUrl = process.env.MATH_ENGINE_URL;
+    const prevToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    process.env.MATH_ENGINE_URL = 'http://python-cancel-test.invalid';
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'test-internal-service-token-1234567890-abcdef';
+
+    const originalFetch = globalThis.fetch;
+    let markPythonStarted!: () => void;
+    const pythonStarted = new Promise<void>((resolve) => {
+      markPythonStarted = resolve;
+    });
+    let markSignalAborted!: (reason: unknown) => void;
+    const signalAbortedPromise = new Promise<unknown>((resolve) => {
+      markSignalAborted = resolve;
+    });
+    let settlePythonCleanup!: () => void;
+    const pythonCleanupGate = new Promise<void>((resolve) => {
+      settlePythonCleanup = resolve;
+    });
+    let capturedSignal: AbortSignal | undefined;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('http://python-cancel-test.invalid/')) {
+        capturedSignal = init?.signal ?? undefined;
+        markPythonStarted();
+        if (capturedSignal) {
+          capturedSignal.addEventListener(
+            'abort',
+            () => {
+              markSignalAborted(capturedSignal?.reason);
+            },
+            { once: true }
+          );
+        }
+        // Aguarda explicitamente o gate de limpeza para simular operação ainda cancelando recursos.
+        await pythonCleanupGate;
+        const err = new Error('aborted after cleanup');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return originalFetch(input, init);
+    });
+
+    vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-alice',
+      email: 'alice@example.com',
+    } as never);
+    vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-alice',
+      name: 'Alice',
+      email: 'alice@example.com',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/math',
+      createMathRouter(
+        {
+          findLotteryById: async () => null,
+          findLotteryByCode: async () => null,
+          findRuleVersionsByLotteryId: async () => [],
+          findTariffVersionsByLotteryId: async () => [],
+        },
+        { concurrencyGuard: wrappedGuard }
+      )
+    );
+    const srv = await startTestServer(app);
+
+    try {
+      const addr = new URL(`${srv.baseUrl}/api/math/python/theoretical`);
+      const bodyStr = JSON.stringify({
+        mode: 'free',
+        universeSize: 60,
+        drawnCount: 6,
+        chosenCount: 6,
+      });
+
+      const clientReq = http.request({
+        hostname: addr.hostname,
+        port: addr.port,
+        path: addr.pathname,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+          Authorization: 'Bearer valid-token',
+        },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.write(bodyStr);
+      clientReq.end();
+
+      // Garante que a chamada Python já está em execução.
+      await Promise.race([
+        pythonStarted,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Operação Python simulada não iniciou a tempo.')), 2_000)
+        ),
+      ]);
+      expect((await guardB.getSnapshot()).activeGlobal).toBe(1);
+
+      // Cliente desconecta prematuramente antes de receber resposta.
+      clientReq.destroy();
+
+      // Sinal de cancelamento deve ser propagado até a chamada HTTP Node -> FastAPI.
+      const abortReason = await Promise.race([
+        signalAbortedPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Cancelamento não foi propagado à chamada Python.')), 2_000)
+        ),
+      ]);
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(abortReason).toBeInstanceOf(Error);
+      expect((abortReason as { code?: string }).code).toBe('CLIENT_DISCONNECTED');
+
+      // Enquanto a operação ainda estiver finalizando/cancelando, o lease NÃO pode ser liberado!
+      await new Promise((r) => setTimeout(r, 40));
+      expect(releaseSpy).toHaveBeenCalledTimes(0);
+      expect((await guardB.getSnapshot()).activeGlobal).toBe(1);
+      expect(await guardB.tryAcquire('uid-alice')).toEqual({ ok: false, reason: 'user' });
+
+      // Após conclusão do cancelamento, o lease é liberado exatamente uma vez.
+      settlePythonCleanup();
+      await vi.waitFor(
+        async () => {
+          expect(releaseSpy).toHaveBeenCalledTimes(1);
+          expect((await guardB.getSnapshot()).activeGlobal).toBe(0);
+        },
+        { timeout: 2_000 }
+      );
+
+      // Segunda instância consegue adquirir novamente após a liberação real.
+      const retryAcquire = await guardB.tryAcquire('uid-alice');
+      expect(retryAcquire.ok).toBe(true);
+      if (retryAcquire.ok) {
+        await guardB.release('uid-alice', retryAcquire.lease);
+      }
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      settlePythonCleanup();
+      await srv.close();
+      if (prevUrl === undefined) delete process.env.MATH_ENGINE_URL;
+      else process.env.MATH_ENGINE_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+      else process.env.MATH_ENGINE_INTERNAL_TOKEN = prevToken;
+    }
+  });
+
+  it('resposta normal e rota de combinações liberam o lease exatamente uma vez sem vazar listeners', async () => {
+    const fakeDb = new FakeSharedPostgres();
+    const guard = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 4,
+      maxPerUser: 1,
+      leaseTtlMs: 30_000,
+      poolFactory: () => fakeDb.asPool(),
+      enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
+    });
+
+    const releaseSpy = vi.fn(
+      (
+        uid: string,
+        lease?: import('../../server/modules/shared-state/pg-concurrency-guard.ts').ConcurrencyLeaseHandle
+      ) => guard.release(uid, lease)
+    );
+    const wrappedGuard = {
+      tryAcquire: (uid: string) => guard.tryAcquire(uid),
+      release: releaseSpy,
+      getSnapshot: () => guard.getSnapshot(),
+    };
+
+    const prevUrl = process.env.MATH_ENGINE_URL;
+    const prevToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    process.env.MATH_ENGINE_URL = 'http://python-normal-test.invalid';
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'test-internal-service-token-1234567890-abcdef';
+
+    const originalFetch = globalThis.fetch;
+    let capturedAbortSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('http://python-normal-test.invalid/')) {
+        capturedAbortSignal = init?.signal ?? undefined;
+        return new Response(
+          JSON.stringify({
+            lottery_code: 'generic-reference',
+            universe_size: 60,
+            drawn_count: 6,
+            chosen_count: 6,
+            total_combinations: '50063860',
+            distribution_by_hits: {},
+            distribution_sum: 1,
+            distribution_sum_tolerance: 1e-9,
+            axiom_notice: 'Independência',
+            execution_source: 'python_fastapi_engine',
+            engine_status: 'verified_combinatorics',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return originalFetch(input, init);
+    });
+
+    vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-alice',
+      email: 'alice@example.com',
+    } as never);
+    vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-alice',
+      name: 'Alice',
+      email: 'alice@example.com',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/math',
+      createMathRouter(
+        {
+          findLotteryById: async () => null,
+          findLotteryByCode: async () => null,
+          findRuleVersionsByLotteryId: async () => [],
+          findTariffVersionsByLotteryId: async () => [],
+        },
+        { concurrencyGuard: wrappedGuard }
+      )
+    );
+    const srv = await startTestServer(app);
+
+    try {
+      // 1) Resposta normal em /python/theoretical (mesmo retornando 503 de contrato Python, finaliza normalmente).
+      const normalRes = await fetch(`${srv.baseUrl}/api/math/python/theoretical`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer valid-token',
+        },
+        body: JSON.stringify({
+          mode: 'free',
+          universeSize: 60,
+          drawnCount: 6,
+          chosenCount: 6,
+        }),
+      });
+      expect(capturedAbortSignal?.aborted).toBe(false);
+      expect(normalRes.status).toBeGreaterThanOrEqual(200);
+      await vi.waitFor(async () => {
+        expect((await guard.getSnapshot()).activeGlobal).toBe(0);
+      });
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+
+      // 2) Rota de combinações (/python/combinations/analyze) com retorno rápido também libera 1 única vez.
+      const comboRes = await fetch(`${srv.baseUrl}/api/math/python/combinations/analyze`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer valid-token',
+        },
+        body: JSON.stringify({
+          mode: 'free',
+          lotteryCode: 'generic-reference',
+          chosenCount: 6,
+        }),
+      });
+      expect(comboRes.status).toBe(400);
+      await vi.waitFor(async () => {
+        expect((await guard.getSnapshot()).activeGlobal).toBe(0);
+      });
+      expect(releaseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      await srv.close();
+      if (prevUrl === undefined) delete process.env.MATH_ENGINE_URL;
+      else process.env.MATH_ENGINE_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+      else process.env.MATH_ENGINE_INTERNAL_TOKEN = prevToken;
+    }
+  });
 });

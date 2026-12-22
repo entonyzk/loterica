@@ -239,13 +239,39 @@ async function insertRetentionAuditLog(
     ...(params.errorSummary ? { errorSummary: params.errorSummary } : {}),
   };
 
+  const operation = params.operation ?? 'RETENTION_JOB_RUN';
+
+  if (operation === 'RETENTION_JOB_RECOVERED') {
+    // Idempotência durável: impede duplicidade de auditoria para o mesmo run recuperado.
+    await pool.query(
+      `INSERT INTO audit_logs (
+         actor_user_id, operation, target_entity, target_id, change_details
+       )
+       SELECT $1::int, $2::text, 'simulations', $3::text, $4::jsonb
+       WHERE NOT EXISTS (
+         SELECT 1
+         FROM audit_logs
+         WHERE operation = 'RETENTION_JOB_RECOVERED'
+           AND target_entity = 'simulations'
+           AND target_id = $3::text
+       )`,
+      [
+        params.actorUserId ?? null,
+        operation,
+        params.runId,
+        JSON.stringify(changeDetails),
+      ]
+    );
+    return;
+  }
+
   await pool.query(
     `INSERT INTO audit_logs (
        actor_user_id, operation, target_entity, target_id, change_details
      ) VALUES ($1, $2, 'simulations', $3, $4::jsonb)`,
     [
       params.actorUserId ?? null,
-      params.operation ?? 'RETENTION_JOB_RUN',
+      operation,
       params.runId,
       JSON.stringify(changeDetails),
     ]
@@ -254,58 +280,58 @@ async function insertRetentionAuditLog(
 
 /**
  * Recupera registros órfãos em status `'running'` (de processos encerrados abruptamente).
- * Deve ser executada EXCLUSIVAMENTE após aquisição do advisory lock global, garantindo que
- * nenhuma execução ativa seja afetada e que duas tentativas simultâneas não dupliquem auditoria.
- * Preserva integralmente os contadores já confirmados em lotes anteriores.
+ * Executada EXCLUSIVAMENTE após aquisição do advisory lock global e em UMA única transação
+ * PostgreSQL junto com a gravação dos respectivos `audit_logs`:
+ * - Se a gravação de auditoria falhar, toda a recuperação sofre rollback integral.
+ * - Nenhum registro permanece marcado como recuperado sem sua auditoria durável.
+ * - Preserva integralmente os contadores já confirmados em lotes anteriores.
+ * - Impede duplicidade de auditoria por `WHERE NOT EXISTS` dentro da transação.
  */
 async function recoverInterruptedRetentionRuns(
-  pool: Pick<Pool, 'query'>,
+  pool: Pick<Pool, 'connect'>,
   recoveredByRunId: string
 ): Promise<number> {
-  const recovered = await pool.query<{
-    id: string;
-    job_type: RetentionJobType;
-    triggered_by: RetentionTriggeredBy;
-    batches_processed: number;
-    soft_deleted_count: number;
-    purged_count: number;
-    ephemeral_cleaned_count: number;
-  }>(
-    `UPDATE retention_job_runs
-     SET status = 'failed',
-         finished_at = NOW(),
-         error_summary = COALESCE(NULLIF(btrim(error_summary), ''), $1)
-     WHERE status = 'running'
-       AND finished_at IS NULL
-     RETURNING
-       id, job_type, triggered_by,
-       batches_processed, soft_deleted_count, purged_count, ephemeral_cleaned_count`,
-    [INTERRUPTED_RUN_REASON]
-  );
+  return runWithTransaction(pool, async (client) => {
+    const recovered = await client.query<{
+      id: string;
+      job_type: RetentionJobType;
+      triggered_by: RetentionTriggeredBy;
+      batches_processed: number;
+      soft_deleted_count: number;
+      purged_count: number;
+      ephemeral_cleaned_count: number;
+    }>(
+      `UPDATE retention_job_runs
+       SET status = 'failed',
+           finished_at = NOW(),
+           error_summary = COALESCE(NULLIF(btrim(error_summary), ''), $1)
+       WHERE status = 'running'
+         AND finished_at IS NULL
+       RETURNING
+         id, job_type, triggered_by,
+         batches_processed, soft_deleted_count, purged_count, ephemeral_cleaned_count`,
+      [INTERRUPTED_RUN_REASON]
+    );
 
-  for (const row of recovered.rows) {
-    await insertRetentionAuditLog(pool, {
-      operation: 'RETENTION_JOB_RECOVERED',
-      runId: row.id,
-      jobType: row.job_type,
-      status: 'failed',
-      triggeredBy: row.triggered_by,
-      actorUserId: null,
-      batchesProcessed: Number(row.batches_processed ?? 0),
-      softDeletedCount: Number(row.soft_deleted_count ?? 0),
-      purgedCount: Number(row.purged_count ?? 0),
-      ephemeralCleanedCount: Number(row.ephemeral_cleaned_count ?? 0),
-      recoveredByRunId,
-      errorSummary: INTERRUPTED_RUN_REASON,
-    }).catch((auditErr) => {
-      console.error(
-        '[retention-job] Failed to write recovery audit log:',
-        sanitizeErrorSummary(auditErr)
-      );
-    });
-  }
+    for (const row of recovered.rows) {
+      await insertRetentionAuditLog(client, {
+        operation: 'RETENTION_JOB_RECOVERED',
+        runId: row.id,
+        jobType: row.job_type,
+        status: 'failed',
+        triggeredBy: row.triggered_by,
+        actorUserId: null,
+        batchesProcessed: Number(row.batches_processed ?? 0),
+        softDeletedCount: Number(row.soft_deleted_count ?? 0),
+        purgedCount: Number(row.purged_count ?? 0),
+        ephemeralCleanedCount: Number(row.ephemeral_cleaned_count ?? 0),
+        recoveredByRunId,
+        errorSummary: INTERRUPTED_RUN_REASON,
+      });
+    }
 
-  return recovered.rows.length;
+    return recovered.rows.length;
+  });
 }
 
 /**

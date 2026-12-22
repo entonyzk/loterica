@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
+import express from 'express';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { assertTestDatabaseReady } from '../../src/db/index.ts';
+import * as dbUsers from '../../src/db/users.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
+import { createMathRouter } from '../../server/modules/math-bridge/router.ts';
 import { PgSimulationConcurrencyGuard } from '../../server/modules/shared-state/pg-concurrency-guard.ts';
 import { PgRateLimitStore } from '../../server/modules/shared-state/pg-rate-limit-store.ts';
 import { PgSimulationReceiptStore } from '../../server/modules/simulation-persistence/pg-receipt-store.ts';
@@ -396,5 +401,221 @@ describe('Etapa 5.5.1-C — Integração real PostgreSQL com duas conexões inde
       expect(run2.softDeletedCount).toBe(0);
       expect(run2.purgedCount).toBe(0);
     }
+  });
+
+  it('F-01 PG real: desconexão prematura cancela chamada Python, segura lease até encerrar e bloqueia segunda conexão', async () => {
+    const scopeUid = `${testUid}-disconnect`;
+    const guardA = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 4,
+      maxPerUser: 1,
+      leaseTtlMs: 30_000,
+      instanceId: 'it-disconnect-a',
+      poolFactory: () => poolA,
+      enableHeartbeat: false,
+    });
+    const guardB = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 4,
+      maxPerUser: 1,
+      leaseTtlMs: 30_000,
+      instanceId: 'it-disconnect-b',
+      poolFactory: () => poolB,
+      enableHeartbeat: false,
+    });
+
+    const prevUrl = process.env.MATH_ENGINE_URL;
+    const prevToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    process.env.MATH_ENGINE_URL = 'http://pg-disconnect-test.invalid';
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'test-internal-service-token-1234567890-abcdef';
+
+    const originalFetch = globalThis.fetch;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    let abortedResolve!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      abortedResolve = resolve;
+    });
+    let finishCleanup!: () => void;
+    const cleanupGate = new Promise<void>((resolve) => {
+      finishCleanup = resolve;
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('http://pg-disconnect-test.invalid/')) {
+        startedResolve();
+        init?.signal?.addEventListener('abort', () => abortedResolve(), { once: true });
+        await cleanupGate;
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return originalFetch(input, init);
+    });
+    vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: scopeUid,
+      email: `${scopeUid}@example.test`,
+    } as never);
+    vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: testUserId,
+      uid: scopeUid,
+      name: 'PG Disconnect Test',
+      email: `${scopeUid}@example.test`,
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/math',
+      createMathRouter(
+        {
+          findLotteryById: async () => null,
+          findLotteryByCode: async () => null,
+          findRuleVersionsByLotteryId: async () => [],
+          findTariffVersionsByLotteryId: async () => [],
+        },
+        { concurrencyGuard: guardA }
+      )
+    );
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('failed to bind test server');
+
+    try {
+      const bodyStr = JSON.stringify({ mode: 'free', universeSize: 60, drawnCount: 6, chosenCount: 6 });
+      const clientReq = http.request({
+        hostname: '127.0.0.1',
+        port: address.port,
+        path: '/api/math/python/theoretical',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(bodyStr),
+          Authorization: 'Bearer valid-token',
+        },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.write(bodyStr);
+      clientReq.end();
+
+      await started;
+      clientReq.destroy();
+      await aborted;
+
+      // Segunda conexão PostgreSQL independente permanece bloqueada até o término real do cancelamento.
+      expect(await guardB.tryAcquire(scopeUid)).toEqual({ ok: false, reason: 'user' });
+
+      finishCleanup();
+      await vi.waitFor(
+        async () => {
+          const snap = await guardB.getSnapshot();
+          expect(snap.activeGlobal).toBe(0);
+        },
+        { timeout: 3_000 }
+      );
+
+      const second = await guardB.tryAcquire(scopeUid);
+      expect(second.ok).toBe(true);
+      if (second.ok) await guardB.release(scopeUid, second.lease);
+    } finally {
+      finishCleanup();
+      vi.restoreAllMocks();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (prevUrl === undefined) delete process.env.MATH_ENGINE_URL;
+      else process.env.MATH_ENGINE_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+      else process.env.MATH_ENGINE_INTERNAL_TOKEN = prevToken;
+    }
+  });
+
+  it('F-10 PG real: falha em audit_logs faz rollback da recuperação entre duas conexões e retry conclui sem duplicidade', async () => {
+    const orphanRunId = crypto.randomUUID();
+    createdRunIds.push(orphanRunId);
+    await poolA.query(
+      `INSERT INTO retention_job_runs (
+         id, job_type, status, triggered_by, batch_size, max_batches,
+         batches_processed, soft_deleted_count, purged_count, ephemeral_cleaned_count, started_at
+       ) VALUES ($1, 'full_cycle', 'running', 'cli_cron', 500, 50, 2, 11, 3, 0, NOW() - INTERVAL '2 hours')`,
+      [orphanRunId]
+    );
+
+    const fnName = `fn_fail_audit_it_${Date.now()}`;
+    const trigName = `trg_fail_audit_it_${Date.now()}`;
+    await poolA.query(`
+      CREATE OR REPLACE FUNCTION ${fnName}() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.operation = 'RETENTION_JOB_RECOVERED' AND NEW.target_id = '${orphanRunId}' THEN
+          RAISE EXCEPTION 'IT_SIMULATED_AUDIT_FAILURE';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    await poolA.query(`
+      CREATE TRIGGER ${trigName}
+      BEFORE INSERT ON audit_logs
+      FOR EACH ROW EXECUTE FUNCTION ${fnName}();
+    `);
+
+    try {
+      await expect(
+        runRetentionJob({
+          jobType: 'ephemeral_state_cleanup',
+          triggeredBy: 'cli_cron',
+          poolFactory: () => poolB,
+        })
+      ).rejects.toThrow('IT_SIMULATED_AUDIT_FAILURE');
+
+      // Verifica em poolA (outra conexão) que houve rollback integral.
+      const afterFail = await poolA.query<{ status: string; finished_at: Date | null }>(
+        'SELECT status, finished_at FROM retention_job_runs WHERE id = $1',
+        [orphanRunId]
+      );
+      expect(afterFail.rows[0].status).toBe('running');
+      expect(afterFail.rows[0].finished_at).toBeNull();
+
+      const auditsAfterFail = await poolA.query<{ cnt: string }>(
+        "SELECT COUNT(*)::text AS cnt FROM audit_logs WHERE operation = 'RETENTION_JOB_RECOVERED' AND target_id = $1",
+        [orphanRunId]
+      );
+      expect(Number(auditsAfterFail.rows[0].cnt)).toBe(0);
+    } finally {
+      await poolA.query(`DROP TRIGGER IF EXISTS ${trigName} ON audit_logs`).catch(() => undefined);
+      await poolA.query(`DROP FUNCTION IF EXISTS ${fnName}()`).catch(() => undefined);
+    }
+
+    // Retry após restaurar audit_logs recupera em uma única transação e gera 1 auditoria.
+    const retryRun = await runRetentionJob({
+      jobType: 'ephemeral_state_cleanup',
+      triggeredBy: 'cli_cron',
+      poolFactory: () => poolB,
+    });
+    expect(retryRun.status).toBe('completed');
+    if (retryRun.status === 'completed') {
+      createdRunIds.push(retryRun.runId);
+      expect(retryRun.recoveredInterruptedRuns).toBeGreaterThanOrEqual(1);
+    }
+
+    const afterRetry = await poolA.query<{ status: string; soft_deleted_count: number; purged_count: number }>(
+      'SELECT status, soft_deleted_count, purged_count FROM retention_job_runs WHERE id = $1',
+      [orphanRunId]
+    );
+    expect(afterRetry.rows[0].status).toBe('failed');
+    expect(Number(afterRetry.rows[0].soft_deleted_count)).toBe(11);
+    expect(Number(afterRetry.rows[0].purged_count)).toBe(3);
+
+    const auditsAfterRetry = await poolA.query<{ cnt: string }>(
+      "SELECT COUNT(*)::text AS cnt FROM audit_logs WHERE operation = 'RETENTION_JOB_RECOVERED' AND target_id = $1",
+      [orphanRunId]
+    );
+    expect(Number(auditsAfterRetry.rows[0].cnt)).toBe(1);
   });
 });

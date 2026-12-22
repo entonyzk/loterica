@@ -28,8 +28,16 @@ class FakeRetentionPostgres {
   public lockUnlockCount = 0;
   public lockAcquireCount = 0;
   public failOnSoftDelete = false;
+  public failOnRecoveryAuditInsert = false;
   public failErrorMessage =
     'Connection failed postgres://user:secret@host/prod?password=supersecret Bearer eyJabc.def.ghi';
+  public inTransaction = false;
+  public txSeq = 0;
+  public currentTxId: number | null = null;
+  public rollbackCount = 0;
+  public commitCount = 0;
+  public recoveryUpdateTxIds: Array<number | null> = [];
+  public recoveryAuditTxIds: Array<number | null> = [];
 
   public simulations: SimRow[] = [];
   public expiredReceipts = 0;
@@ -40,12 +48,50 @@ class FakeRetentionPostgres {
   public runs = new Map<string, Record<string, unknown>>();
   public auditLogs: Array<Record<string, unknown>> = [];
 
+  private txSnapshot: {
+    runs: Map<string, Record<string, unknown>>;
+    auditLogs: Array<Record<string, unknown>>;
+  } | null = null;
+
+  private cloneRuns(): Map<string, Record<string, unknown>> {
+    const copy = new Map<string, Record<string, unknown>>();
+    for (const [k, v] of this.runs.entries()) {
+      copy.set(k, { ...v });
+    }
+    return copy;
+  }
+
   public async query<T = Record<string, unknown>>(
     text: string,
     values: unknown[] = []
   ): Promise<{ rows: T[]; rowCount: number }> {
     const sql = text.replace(/\s+/g, ' ').trim();
-    if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
+    if (sql === 'BEGIN') {
+      this.inTransaction = true;
+      this.txSeq += 1;
+      this.currentTxId = this.txSeq;
+      this.txSnapshot = {
+        runs: this.cloneRuns(),
+        auditLogs: this.auditLogs.map((a) => ({ ...a })),
+      };
+      return { rows: [], rowCount: 0 };
+    }
+    if (sql === 'COMMIT') {
+      this.inTransaction = false;
+      this.currentTxId = null;
+      this.txSnapshot = null;
+      this.commitCount += 1;
+      return { rows: [], rowCount: 0 };
+    }
+    if (sql === 'ROLLBACK') {
+      if (this.txSnapshot) {
+        this.runs = this.txSnapshot.runs;
+        this.auditLogs = this.txSnapshot.auditLogs;
+      }
+      this.inTransaction = false;
+      this.currentTxId = null;
+      this.txSnapshot = null;
+      this.rollbackCount += 1;
       return { rows: [], rowCount: 0 };
     }
     if (sql.startsWith('SELECT pg_try_advisory_lock')) {
@@ -65,6 +111,7 @@ class FakeRetentionPostgres {
       sql.startsWith("UPDATE retention_job_runs SET status = 'failed', finished_at = NOW()") &&
       sql.includes("WHERE status = 'running' AND finished_at IS NULL")
     ) {
+      this.recoveryUpdateTxIds.push(this.currentTxId);
       const reason = String(values[0]);
       const recovered: Record<string, unknown>[] = [];
       for (const row of this.runs.values()) {
@@ -125,11 +172,25 @@ class FakeRetentionPostgres {
       return { rows: [], rowCount: row ? 1 : 0 };
     }
     if (sql.startsWith('INSERT INTO audit_logs')) {
+      const operation = String(values[1]);
+      const targetId = String(values[2]);
+      if (operation === 'RETENTION_JOB_RECOVERED') {
+        this.recoveryAuditTxIds.push(this.currentTxId);
+        if (this.failOnRecoveryAuditInsert) {
+          throw new Error('Simulated audit_logs insert failure');
+        }
+        const alreadyExists = this.auditLogs.some(
+          (a) => a.operation === 'RETENTION_JOB_RECOVERED' && a.target_id === targetId
+        );
+        if (sql.includes('WHERE NOT EXISTS') && alreadyExists) {
+          return { rows: [], rowCount: 0 };
+        }
+      }
       this.auditLogs.push({
         sql,
         actor_user_id: values[0],
-        operation: values[1],
-        target_id: values[2],
+        operation,
+        target_id: targetId,
         change_details: JSON.parse(String(values[3])),
       });
       return { rows: [], rowCount: 1 };
@@ -504,6 +565,82 @@ describe('Etapa 5.5.1-C (F-10) — Job de retenção e proteção administrativa
     if (third.status === 'completed') {
       expect(third.recoveredInterruptedRuns).toBe(0);
     }
+    expect(fakeDb.auditLogs.filter((a) => a.operation === 'RETENTION_JOB_RECOVERED')).toHaveLength(1);
+    // Comprova que UPDATE e INSERT de auditoria ocorreram dentro da mesma transação.
+    expect(fakeDb.recoveryUpdateTxIds[0]).not.toBeNull();
+    expect(fakeDb.recoveryAuditTxIds[0]).toBe(fakeDb.recoveryUpdateTxIds[0]);
+  });
+
+  it('faz rollback integral da recuperação quando falha a inserção em audit_logs e recupera sem duplicidade na tentativa seguinte', async () => {
+    const fakeDb = new FakeRetentionPostgres();
+    fakeDb.runs.set('run-atomic', {
+      id: 'run-atomic',
+      job_type: 'full_cycle',
+      status: 'running',
+      triggered_by: 'cli_cron',
+      actor_user_id: null,
+      batch_size: 500,
+      max_batches: 50,
+      batches_processed: 3,
+      soft_deleted_count: 9,
+      purged_count: 2,
+      ephemeral_cleaned_count: 5,
+      last_cursor_id: 77,
+      finished_at: null,
+      error_summary: null,
+    });
+
+    // 1) Falha na inserção de audit_logs -> ROLLBACK total da recuperação e liberação do advisory lock.
+    fakeDb.failOnRecoveryAuditInsert = true;
+    await expect(
+      runRetentionJob({
+        triggeredBy: 'cli_cron',
+        jobType: 'ephemeral_state_cleanup',
+        poolFactory: () => fakeDb.asPool(),
+      })
+    ).rejects.toThrow('Simulated audit_logs insert failure');
+
+    expect(fakeDb.rollbackCount).toBe(1);
+    expect(fakeDb.advisoryLockHeld).toBe(false);
+    expect(fakeDb.lockUnlockCount).toBe(1);
+    const rolledBack = fakeDb.runs.get('run-atomic')!;
+    expect(rolledBack.status).toBe('running');
+    expect(rolledBack.finished_at).toBeNull();
+    expect(rolledBack.error_summary).toBeNull();
+    expect(rolledBack.soft_deleted_count).toBe(9);
+    expect(fakeDb.auditLogs).toHaveLength(0);
+
+    // 2) Nova tentativa após normalização de audit_logs -> recupera e audita na mesma transação.
+    fakeDb.failOnRecoveryAuditInsert = false;
+    const retry = await runRetentionJob({
+      triggeredBy: 'cli_cron',
+      jobType: 'ephemeral_state_cleanup',
+      poolFactory: () => fakeDb.asPool(),
+    });
+    expect(retry.status).toBe('completed');
+    if (retry.status === 'completed') {
+      expect(retry.recoveredInterruptedRuns).toBe(1);
+    }
+
+    const recovered = fakeDb.runs.get('run-atomic')!;
+    expect(recovered.status).toBe('failed');
+    expect(recovered.finished_at).toBeInstanceOf(Date);
+    expect(recovered.soft_deleted_count).toBe(9);
+    expect(recovered.purged_count).toBe(2);
+    expect(fakeDb.recoveryUpdateTxIds.at(-1)).toBe(fakeDb.recoveryAuditTxIds.at(-1));
+    expect(fakeDb.recoveryUpdateTxIds.at(-1)).not.toBeNull();
+
+    const recoveryAudits = fakeDb.auditLogs.filter((a) => a.operation === 'RETENTION_JOB_RECOVERED');
+    expect(recoveryAudits).toHaveLength(1);
+
+    // 3) Mesmo que o registro fosse reaberto indevidamente para running, WHERE NOT EXISTS impede duplicidade.
+    recovered.status = 'running';
+    recovered.finished_at = null;
+    await runRetentionJob({
+      triggeredBy: 'cli_cron',
+      jobType: 'ephemeral_state_cleanup',
+      poolFactory: () => fakeDb.asPool(),
+    });
     expect(fakeDb.auditLogs.filter((a) => a.operation === 'RETENTION_JOB_RECOVERED')).toHaveLength(1);
   });
 

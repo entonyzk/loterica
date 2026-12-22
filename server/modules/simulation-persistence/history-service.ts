@@ -25,8 +25,12 @@ import {
   isSupportedProjectionVersion,
 } from './deterministic-projection.ts';
 import {
+  PgSimulationReceiptStore,
+  ReceiptStorageError,
+  type SimulationReceiptStoreLike,
+} from './pg-receipt-store.ts';
+import {
   type SimulationExecutionReceipt,
-  SimulationExecutionReceiptStore,
   defaultSimulationReceiptStore,
 } from './receipt-store.ts';
 import {
@@ -34,6 +38,15 @@ import {
   activeSimulationPredicate,
   computeRetentionExpiresAt,
 } from './retention-policy.ts';
+
+export const defaultSharedSimulationReceiptStore = new PgSimulationReceiptStore();
+
+export function resolveDefaultReceiptStore(): SimulationReceiptStoreLike {
+  const isolatedTest =
+    process.env.ENABLE_PG_SHARED_STATE_IN_TESTS !== 'true' &&
+    (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true');
+  return isolatedTest ? defaultSimulationReceiptStore : defaultSharedSimulationReceiptStore;
+}
 
 export const HISTORY_DEFAULT_PAGE_LIMIT = 20;
 export const HISTORY_MAX_PAGE_LIMIT = 50;
@@ -283,7 +296,7 @@ function verifyReceiptIntegrityBeforePersist(receipt: SimulationExecutionReceipt
 }
 
 export interface SaveSimulationDependencies {
-  receiptStore?: SimulationExecutionReceiptStore;
+  receiptStore?: SimulationReceiptStoreLike;
   afterSimulationInsertHook?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>;
 }
 
@@ -388,8 +401,16 @@ export async function saveSimulationToHistory(
   input: SaveSimulationHistoryInput,
   deps: SaveSimulationDependencies = {}
 ): Promise<SimulationHistorySummaryDto> {
-  const receiptStore = deps.receiptStore ?? defaultSimulationReceiptStore;
-  const lookup = receiptStore.lookupForUser(input.engineExecutionId, user.id, user.uid);
+  const receiptStore = deps.receiptStore ?? resolveDefaultReceiptStore();
+  let lookup;
+  try {
+    lookup = await receiptStore.lookupForUser(input.engineExecutionId, user.id, user.uid);
+  } catch (error) {
+    if (error instanceof ReceiptStorageError) {
+      throw new SimulationHistoryError(error.code, error.statusCode, error.message);
+    }
+    throw error;
+  }
 
   if (lookup.status === 'not_found') {
     throw new SimulationHistoryError(

@@ -9,7 +9,11 @@ import {
   CorsForbiddenError,
   buildCorsOptionsDelegate,
   buildHelmetOptions,
+  buildRateLimitStore,
 } from './server/config/security.ts';
+import { ConcurrencyStorageError } from './server/modules/shared-state/pg-concurrency-guard.ts';
+import { RateLimitStoreError } from './server/modules/shared-state/pg-rate-limit-store.ts';
+import { ReceiptStorageError } from './server/modules/simulation-persistence/pg-receipt-store.ts';
 import { adminRouter } from './server/modules/admin/router.ts';
 import { isGeminiConfigured } from './server/modules/ai/gemini-service.ts';
 import { contestsRouter } from './server/modules/contests/router.ts';
@@ -57,22 +61,28 @@ export function createApp() {
     return defaultJsonParser(req, res, next);
   });
 
+  const generalWindowMs = 15 * 60 * 1000;
   const generalApiLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
+    windowMs: generalWindowMs,
     max: 300,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: buildRateLimitStore('general:', generalWindowMs),
     message: {
       error: 'RATE_LIMIT_EXCEEDED',
       message: 'Muitas requisições em um curto intervalo. Tente novamente em instantes.',
     },
   });
 
+  const sensitiveWindowMs = 15 * 60 * 1000;
   const sensitiveApiLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
+    windowMs: sensitiveWindowMs,
     max: 60,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: buildRateLimitStore('sensitive:', sensitiveWindowMs),
     message: {
       error: 'RATE_LIMIT_EXCEEDED',
       message: 'Limite de requisições para rotas sensíveis atingido. Aguarde antes de tentar novamente.',
@@ -159,6 +169,17 @@ export function createApp() {
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof CorsForbiddenError) {
       return res.status(403).json({
+        error: err.code,
+        message: err.message,
+      });
+    }
+
+    if (
+      err instanceof RateLimitStoreError ||
+      err instanceof ConcurrencyStorageError ||
+      err instanceof ReceiptStorageError
+    ) {
+      return res.status(err.statusCode).json({
         error: err.code,
         message: err.message,
       });

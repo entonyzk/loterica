@@ -10,6 +10,12 @@ import {
   validateExplicitSimpleBets,
 } from '../../../src/modules/probabilities/specialized.ts';
 import { validateBody } from '../../middleware/validate.ts';
+import {
+  ConcurrencyStorageError,
+  PgSimulationConcurrencyGuard,
+  type ConcurrencyGuardLike,
+  type ConcurrencyLeaseHandle,
+} from '../shared-state/pg-concurrency-guard.ts';
 import { SimulationConcurrencyGuard } from './simulations-router.ts';
 import {
   MathEngineError,
@@ -143,14 +149,29 @@ export const defaultPythonMathConcurrencyGuard = new SimulationConcurrencyGuard(
   MAX_USER_CONCURRENT_PYTHON_MATH
 );
 
+export const defaultSharedPythonMathConcurrencyGuard = new PgSimulationConcurrencyGuard({
+  scope: 'python_math',
+  maxGlobal: MAX_GLOBAL_CONCURRENT_PYTHON_MATH,
+  maxPerUser: MAX_USER_CONCURRENT_PYTHON_MATH,
+});
+
+function resolveDefaultPythonMathGuard(): ConcurrencyGuardLike {
+  const isolatedTest =
+    process.env.ENABLE_PG_SHARED_STATE_IN_TESTS !== 'true' &&
+    (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true');
+  return isolatedTest
+    ? defaultPythonMathConcurrencyGuard
+    : defaultSharedPythonMathConcurrencyGuard;
+}
+
 export interface CreateMathRouterOptions {
-  concurrencyGuard?: SimulationConcurrencyGuard;
+  concurrencyGuard?: ConcurrencyGuardLike;
   pythonRateLimiter?: RequestHandler;
   pythonHeavyRateLimiter?: RequestHandler;
 }
 
-function createConcurrencyMiddleware(guard: SimulationConcurrencyGuard): RequestHandler {
-  return (req: AuthRequest, res: Response, next: NextFunction) => {
+function createConcurrencyMiddleware(guard: ConcurrencyGuardLike): RequestHandler {
+  return async (req: AuthRequest, res: Response, next: NextFunction) => {
     const uid = req.dbUser?.uid;
     if (!uid) {
       return res.status(401).json({
@@ -159,7 +180,22 @@ function createConcurrencyMiddleware(guard: SimulationConcurrencyGuard): Request
       });
     }
 
-    const acquired = guard.tryAcquire(uid);
+    let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+    try {
+      acquired = await guard.tryAcquire(uid);
+    } catch (error) {
+      if (error instanceof ConcurrencyStorageError) {
+        return res.status(error.statusCode).json({
+          error: error.code,
+          message: error.message,
+        });
+      }
+      return res.status(503).json({
+        error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+        message: 'Controle compartilhado de concorrência indisponível.',
+      });
+    }
+
     if (!acquired.ok) {
       return res.status(429).json({
         error: 'RATE_LIMIT_EXCEEDED',
@@ -170,12 +206,20 @@ function createConcurrencyMiddleware(guard: SimulationConcurrencyGuard): Request
       });
     }
 
+    const lease: ConcurrencyLeaseHandle | undefined =
+      'lease' in acquired ? acquired.lease : undefined;
+
     let released = false;
     const releaseOnce = () => {
       if (released) return;
       released = true;
-      guard.release(uid);
+      void Promise.resolve(guard.release(uid, lease)).catch(() => undefined);
     };
+
+    if (res.writableEnded || res.destroyed) {
+      releaseOnce();
+      return;
+    }
 
     res.once('finish', releaseOnce);
     res.once('close', releaseOnce);
@@ -192,7 +236,7 @@ export function createMathRouter(
   const pythonHeavyMathLimiter =
     options.pythonHeavyRateLimiter ?? buildPythonHeavyMathRateLimiter();
   const pythonConcurrencyMiddleware = createConcurrencyMiddleware(
-    options.concurrencyGuard ?? defaultPythonMathConcurrencyGuard
+    options.concurrencyGuard ?? resolveDefaultPythonMathGuard()
   );
 
   /**

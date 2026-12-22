@@ -20,7 +20,11 @@ import {
   isEligibleStatisticsValidationStatus,
 } from '../ingestion/validator.ts';
 import { MathEngineError } from '../math-bridge/client.ts';
-import { statisticsCache } from './cache.ts';
+import {
+  prepareStatisticsCacheKey,
+  readStatisticsCache,
+  writeStatisticsCache,
+} from './cache.ts';
 import {
   requestPythonComparePeriods,
   requestPythonStatisticsCooccurrences,
@@ -393,7 +397,7 @@ async function executeStatisticsRoute(
   );
 
   const datasetVersionTag = latestDataset?.versionTag ?? 'empty';
-  const cacheKey = statisticsCache.buildKey({
+  const cacheDescriptor = await prepareStatisticsCacheKey({
     lotteryId: lottery.id,
     datasetVersion: datasetVersionTag,
     endpoint,
@@ -410,7 +414,7 @@ async function executeStatisticsRoute(
     },
   });
 
-  const cached = statisticsCache.get<Record<string, unknown>>(cacheKey);
+  const cached = await readStatisticsCache<Record<string, unknown>>(cacheDescriptor);
   if (cached) {
     return { ...cached, cacheHit: true };
   }
@@ -486,7 +490,7 @@ async function executeStatisticsRoute(
     ...pythonResult,
   };
 
-  statisticsCache.set(cacheKey, finalResponse);
+  await writeStatisticsCache(cacheDescriptor, finalResponse);
 
   await saveAnalysisIfRequested({
     req,
@@ -617,14 +621,14 @@ statisticsRouter.post(
         ? new Date(latestDataset.createdAt).toISOString()
         : null;
 
-      const cacheKey = statisticsCache.buildKey({
+      const cacheDescriptor = await prepareStatisticsCacheKey({
         lotteryId: lottery.id,
         datasetVersion: datasetVersionTag,
         endpoint: 'compare-periods',
         queryKey: { periods: body.periods },
       });
 
-      const cached = statisticsCache.get<Record<string, unknown>>(cacheKey);
+      const cached = await readStatisticsCache<Record<string, unknown>>(cacheDescriptor);
       if (cached) {
         return res.json({ ...cached, cacheHit: true });
       }
@@ -664,7 +668,7 @@ statisticsRouter.post(
         },
         ...pythonRes,
       };
-      statisticsCache.set(cacheKey, finalResponse);
+      await writeStatisticsCache(cacheDescriptor, finalResponse);
 
       await saveAnalysisIfRequested({
         req,

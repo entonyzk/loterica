@@ -25,11 +25,20 @@ import {
   validateSimulationBetsAgainstModality,
 } from './simulations-client.ts';
 import {
-  type SimulationExecutionReceiptStore,
+  ConcurrencyStorageError,
+  PgSimulationConcurrencyGuard,
+  type ConcurrencyGuardLike,
+  type ConcurrencyLeaseHandle,
+} from '../shared-state/pg-concurrency-guard.ts';
+import {
+  ReceiptStorageError,
+  type SimulationReceiptStoreLike,
+} from '../simulation-persistence/pg-receipt-store.ts';
+import { resolveDefaultReceiptStore } from '../simulation-persistence/history-service.ts';
+import {
   buildCompareReceipt,
   buildMonteCarloReceipt,
   buildScenarioLabReceipt,
-  defaultSimulationReceiptStore,
 } from '../simulation-persistence/receipt-store.ts';
 
 export const MAX_GLOBAL_CONCURRENT_SIMULATIONS = 4;
@@ -84,6 +93,20 @@ export class SimulationConcurrencyGuard {
 }
 
 export const defaultSimulationConcurrencyGuard = new SimulationConcurrencyGuard();
+export const defaultSharedSimulationConcurrencyGuard = new PgSimulationConcurrencyGuard({
+  scope: 'simulations',
+  maxGlobal: MAX_GLOBAL_CONCURRENT_SIMULATIONS,
+  maxPerUser: MAX_USER_CONCURRENT_SIMULATIONS,
+});
+
+function resolveDefaultSimulationConcurrencyGuard(): ConcurrencyGuardLike {
+  const isolatedTest =
+    process.env.ENABLE_PG_SHARED_STATE_IN_TESTS !== 'true' &&
+    (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true');
+  return isolatedTest
+    ? defaultSimulationConcurrencyGuard
+    : defaultSharedSimulationConcurrencyGuard;
+}
 
 function enforceTrackMemoryPolicy(
   req: AuthRequest,
@@ -139,12 +162,12 @@ export interface SimulationReceiptPersistenceInfo {
   receiptMessage?: string;
 }
 
-function recordReceiptSafely(params: {
+async function recordReceiptSafely(params: {
   routeLabel: string;
   userId?: number;
-  receiptStore: SimulationExecutionReceiptStore;
+  receiptStore: SimulationReceiptStoreLike;
   buildReceipt: () => ReturnType<typeof buildMonteCarloReceipt>;
-}): SimulationReceiptPersistenceInfo {
+}): Promise<SimulationReceiptPersistenceInfo> {
   if (!params.userId) {
     console.warn(`[simulations-router] Receipt skipped (${params.routeLabel}): missing dbUser.id`);
     return {
@@ -158,7 +181,7 @@ function recordReceiptSafely(params: {
 
   try {
     const receipt = params.buildReceipt();
-    const recordResult = params.receiptStore.record(receipt);
+    const recordResult = await params.receiptStore.record(receipt);
     if (!recordResult.stored) {
       console.warn(
         `[simulations-router] Receipt not stored (${params.routeLabel}): ${recordResult.reason} — ${recordResult.message}`
@@ -175,6 +198,19 @@ function recordReceiptSafely(params: {
       receiptStatus: 'stored',
     };
   } catch (receiptErr) {
+    if (receiptErr instanceof ReceiptStorageError) {
+      console.error(
+        `[simulations-router] Receipt storage unavailable (${params.routeLabel}):`,
+        receiptErr.message
+      );
+      return {
+        persistenceAvailable: false,
+        receiptStatus: 'unavailable',
+        receiptReason: 'RECEIPT_STORAGE_UNAVAILABLE',
+        receiptMessage:
+          'O resultado matemático foi calculado normalmente, mas o armazenamento compartilhado de recibos está temporariamente indisponível.',
+      };
+    }
     console.error(`[simulations-router] Failed to record receipt (${params.routeLabel}):`, receiptErr);
     return {
       persistenceAvailable: false,
@@ -188,8 +224,8 @@ function recordReceiptSafely(params: {
 
 export function createSimulationRouters(
   repository: ModalityRuleRepository = postgresModalityRuleRepository,
-  concurrencyGuard: SimulationConcurrencyGuard = defaultSimulationConcurrencyGuard,
-  receiptStore: SimulationExecutionReceiptStore = defaultSimulationReceiptStore
+  concurrencyGuard: ConcurrencyGuardLike = resolveDefaultSimulationConcurrencyGuard(),
+  receiptStore: SimulationReceiptStoreLike = resolveDefaultReceiptStore()
 ) {
   const simulationsRouter = Router();
   const scenariosRouter = Router();
@@ -221,16 +257,32 @@ export function createSimulationRouters(
         return;
       }
 
-      const acquired = concurrencyGuard.tryAcquire(uid);
+      let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+      try {
+        acquired = await concurrencyGuard.tryAcquire(uid);
+      } catch (error) {
+        if (error instanceof ConcurrencyStorageError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        return res.status(503).json({
+          error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+          message: 'Controle compartilhado de concorrência indisponível.',
+        });
+      }
       if (!acquired.ok) {
         return res.status(429).json({
           error: 'RATE_LIMIT_EXCEEDED',
           message:
             acquired.reason === 'user'
-              ? 'Você já possui uma simulação em andamento neste servidor. Aguarde a conclusão antes de iniciar outra.'
-              : `Limite global de concorrência local atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+              ? 'Você já possui uma simulação em andamento. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
         });
       }
+      const lease: ConcurrencyLeaseHandle | undefined =
+        'lease' in acquired ? acquired.lease : undefined;
 
       try {
         const modality = await validateSimulationModalityCoherence(
@@ -252,7 +304,7 @@ export function createSimulationRouters(
           modality,
           input: payload,
         });
-        const persistenceInfo = recordReceiptSafely({
+        const persistenceInfo = await recordReceiptSafely({
           routeLabel: '/api/simulations/monte-carlo',
           userId: req.dbUser?.id,
           receiptStore,
@@ -280,7 +332,7 @@ export function createSimulationRouters(
       } catch (error) {
         return handleSimulationError(error, res, '/api/simulations/monte-carlo');
       } finally {
-        concurrencyGuard.release(uid);
+        await concurrencyGuard.release(uid, lease);
       }
     }
   );
@@ -309,16 +361,32 @@ export function createSimulationRouters(
         return;
       }
 
-      const acquired = concurrencyGuard.tryAcquire(uid);
+      let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+      try {
+        acquired = await concurrencyGuard.tryAcquire(uid);
+      } catch (error) {
+        if (error instanceof ConcurrencyStorageError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        return res.status(503).json({
+          error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+          message: 'Controle compartilhado de concorrência indisponível.',
+        });
+      }
       if (!acquired.ok) {
         return res.status(429).json({
           error: 'RATE_LIMIT_EXCEEDED',
           message:
             acquired.reason === 'user'
-              ? 'Você já possui uma simulação em andamento neste servidor. Aguarde a conclusão antes de iniciar outra.'
-              : `Limite global de concorrência local atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+              ? 'Você já possui uma simulação em andamento. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
         });
       }
+      const lease: ConcurrencyLeaseHandle | undefined =
+        'lease' in acquired ? acquired.lease : undefined;
 
       try {
         const modality = await validateSimulationModalityCoherence(
@@ -339,7 +407,7 @@ export function createSimulationRouters(
           modality,
           input: payload,
         });
-        const persistenceInfo = recordReceiptSafely({
+        const persistenceInfo = await recordReceiptSafely({
           routeLabel: '/api/simulations/compare',
           userId: req.dbUser?.id,
           receiptStore,
@@ -367,7 +435,7 @@ export function createSimulationRouters(
       } catch (error) {
         return handleSimulationError(error, res, '/api/simulations/compare');
       } finally {
-        concurrencyGuard.release(uid);
+        await concurrencyGuard.release(uid, lease);
       }
     }
   );
@@ -396,16 +464,32 @@ export function createSimulationRouters(
         return;
       }
 
-      const acquired = concurrencyGuard.tryAcquire(uid);
+      let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+      try {
+        acquired = await concurrencyGuard.tryAcquire(uid);
+      } catch (error) {
+        if (error instanceof ConcurrencyStorageError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        return res.status(503).json({
+          error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+          message: 'Controle compartilhado de concorrência indisponível.',
+        });
+      }
       if (!acquired.ok) {
         return res.status(429).json({
           error: 'RATE_LIMIT_EXCEEDED',
           message:
             acquired.reason === 'user'
-              ? 'Você já possui uma simulação em andamento neste servidor. Aguarde a conclusão antes de iniciar outra.'
-              : `Limite global de concorrência local atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+              ? 'Você já possui uma simulação em andamento. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
         });
       }
+      const lease: ConcurrencyLeaseHandle | undefined =
+        'lease' in acquired ? acquired.lease : undefined;
 
       try {
         const modality = await validateSimulationModalityCoherence(
@@ -428,7 +512,7 @@ export function createSimulationRouters(
           input: payload,
           tariffRecords: modality.tariffRecords,
         });
-        const persistenceInfo = recordReceiptSafely({
+        const persistenceInfo = await recordReceiptSafely({
           routeLabel: '/api/scenarios/compare',
           userId: req.dbUser?.id,
           receiptStore,
@@ -456,7 +540,7 @@ export function createSimulationRouters(
       } catch (error) {
         return handleSimulationError(error, res, '/api/scenarios/compare');
       } finally {
-        concurrencyGuard.release(uid);
+        await concurrencyGuard.release(uid, lease);
       }
     }
   );

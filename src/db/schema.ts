@@ -817,6 +817,148 @@ export const auditLogs = pgTable(
   ]
 );
 
+/**
+ * 15. SIMULATION_EXECUTION_RECEIPTS (Etapa 5.5.1-C — F-01)
+ * Armazenamento compartilhado de recibos efêmeros (TTL 10 min, máx. 200 entradas / 32 MiB, LRU).
+ */
+export const simulationExecutionReceipts = pgTable(
+  'simulation_execution_receipts',
+  {
+    engineExecutionId: text('engine_execution_id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    uid: text('uid').notNull(),
+    payloadJson: jsonb('payload_json').notNull(),
+    estimatedBytes: integer('estimated_bytes').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_receipts_expires_at').on(table.expiresAt),
+    index('idx_receipts_user_expires').on(table.userId, table.expiresAt),
+    index('idx_receipts_lru').on(table.lastAccessedAt, table.createdAt, table.engineExecutionId),
+    check('chk_receipts_estimated_bytes_positive', sql`${table.estimatedBytes} > 0`),
+    check('chk_receipts_expiry_valid', sql`${table.expiresAt} >= ${table.createdAt}`),
+  ]
+);
+
+/**
+ * 16. CONCURRENCY_LEASES (Etapa 5.5.1-C — F-01)
+ * Leases compartilhados com TTL e heartbeat para controle global e por usuário.
+ */
+export const concurrencyLeases = pgTable(
+  'concurrency_leases',
+  {
+    id: uuid('id').primaryKey(),
+    scope: text('scope').notNull(), // 'simulations' | 'python_math'
+    uid: text('uid').notNull(),
+    instanceId: text('instance_id').notNull(),
+    acquiredAt: timestamp('acquired_at', { withTimezone: true }).defaultNow().notNull(),
+    heartbeatAt: timestamp('heartbeat_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index('idx_concurrency_leases_scope_expires').on(table.scope, table.expiresAt),
+    index('idx_concurrency_leases_scope_uid_expires').on(table.scope, table.uid, table.expiresAt),
+    check('chk_concurrency_leases_scope', sql`${table.scope} IN ('simulations', 'python_math')`),
+    check('chk_concurrency_leases_expiry_valid', sql`${table.expiresAt} >= ${table.acquiredAt}`),
+  ]
+);
+
+/**
+ * 17. RATE_LIMIT_BUCKETS (Etapa 5.5.1-C — F-01)
+ * Contadores compartilhados de rate limiting compatíveis com express-rate-limit v8.
+ */
+export const rateLimitBuckets = pgTable(
+  'rate_limit_buckets',
+  {
+    key: text('key').primaryKey(),
+    hits: integer('hits').notNull(),
+    resetTime: timestamp('reset_time', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_rate_limit_buckets_reset_time').on(table.resetTime),
+    check('chk_rate_limit_hits_non_negative', sql`${table.hits} >= 0`),
+  ]
+);
+
+/**
+ * 18. STATISTICS_CACHE_EPOCHS & STATISTICS_CACHE_ENTRIES (Etapa 5.5.1-C — F-01)
+ * Cache compartilhado com invalidação transacional por epoch de modalidade.
+ */
+export const statisticsCacheEpochs = pgTable(
+  'statistics_cache_epochs',
+  {
+    lotteryTypeId: integer('lottery_type_id')
+      .primaryKey()
+      .references(() => lotteryTypes.id, { onDelete: 'cascade' }),
+    epoch: bigint('epoch', { mode: 'number' }).notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [check('chk_stats_cache_epoch_non_negative', sql`${table.epoch} >= 0`)]
+);
+
+export const statisticsCacheEntries = pgTable(
+  'statistics_cache_entries',
+  {
+    cacheKey: text('cache_key').primaryKey(),
+    lotteryTypeId: integer('lottery_type_id')
+      .references(() => lotteryTypes.id, { onDelete: 'cascade' })
+      .notNull(),
+    epoch: bigint('epoch', { mode: 'number' }).notNull(),
+    payload: jsonb('payload').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index('idx_stats_cache_expires_at').on(table.expiresAt),
+    index('idx_stats_cache_lottery_epoch').on(table.lotteryTypeId, table.epoch),
+    index('idx_stats_cache_created_at').on(table.createdAt, table.cacheKey),
+    check('chk_stats_cache_epoch_entry_non_negative', sql`${table.epoch} >= 0`),
+    check('chk_stats_cache_expiry_valid', sql`${table.expiresAt} >= ${table.createdAt}`),
+  ]
+);
+
+/**
+ * 19. RETENTION_JOB_RUNS (Etapa 5.5.1-C — F-10)
+ * Rastreamento operacional sem dados sensíveis das execuções de retenção e limpeza.
+ */
+export const retentionJobRuns = pgTable(
+  'retention_job_runs',
+  {
+    id: uuid('id').primaryKey(),
+    jobType: text('job_type').notNull(), // 'soft_delete_expired' | 'purge_quarantined' | 'ephemeral_state_cleanup' | 'full_cycle'
+    status: text('status').notNull(), // 'running' | 'completed' | 'partial' | 'failed'
+    triggeredBy: text('triggered_by').notNull(), // 'cli_cron' | 'admin_api'
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    batchSize: integer('batch_size').notNull(),
+    maxBatches: integer('max_batches').notNull(),
+    batchesProcessed: integer('batches_processed').notNull().default(0),
+    softDeletedCount: integer('soft_deleted_count').notNull().default(0),
+    purgedCount: integer('purged_count').notNull().default(0),
+    ephemeralCleanedCount: integer('ephemeral_cleaned_count').notNull().default(0),
+    lastCursorId: integer('last_cursor_id'),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    errorSummary: text('error_summary'),
+  },
+  (table) => [
+    index('idx_retention_job_runs_type_started').on(table.jobType, table.startedAt),
+    index('idx_retention_job_runs_status').on(table.status),
+    check(
+      'chk_retention_batch_size_range',
+      sql`${table.batchSize} >= 1 AND ${table.batchSize} <= 500`
+    ),
+    check(
+      'chk_retention_max_batches_range',
+      sql`${table.maxBatches} >= 1 AND ${table.maxBatches} <= 1000`
+    ),
+  ]
+);
+
 // --- Drizzle Relations ---
 
 export const usersRelations = relations(users, ({ many }) => ({

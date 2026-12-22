@@ -310,7 +310,7 @@ export async function refreshLotteryDatasetVersion(
     );
   }
 
-  invalidateStatisticsCache(lotteryTypeId);
+  await invalidateStatisticsCache(lotteryTypeId);
   return { datasetVersion: created, gaps };
 }
 

@@ -1,5 +1,6 @@
 import { Router, type Response } from 'express';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator, type Store } from 'express-rate-limit';
+import { buildRateLimitStore } from '../../config/security.ts';
 import { type AuthRequest, requireAuth } from '../../middleware/auth.ts';
 import { validateBody, validateQuery } from '../../middleware/validate.ts';
 import {
@@ -14,16 +15,14 @@ import {
   listSimulationHistory,
   listSimulationHistoryQuerySchema,
   publicIdParamSchema,
+  resolveDefaultReceiptStore,
   saveSimulationHistorySchema,
   saveSimulationToHistory,
   softDeleteSimulation,
   updateSimulationHistorySchema,
   updateSimulationMetadata,
 } from './history-service.ts';
-import {
-  type SimulationExecutionReceiptStore,
-  defaultSimulationReceiptStore,
-} from './receipt-store.ts';
+import type { SimulationReceiptStoreLike } from './pg-receipt-store.ts';
 
 function resolveHistoryRateLimitKey(req: AuthRequest): string {
   if (req.dbUser?.uid) {
@@ -32,12 +31,17 @@ function resolveHistoryRateLimitKey(req: AuthRequest): string {
   return ipKeyGenerator(req.ip ?? '127.0.0.1');
 }
 
-export function buildSimulationHistoryRateLimiter() {
+export function buildSimulationHistoryRateLimiter(options?: {
+  store?: Store;
+}) {
+  const windowMs = 5 * 60 * 1000;
   return rateLimit({
-    windowMs: 5 * 60 * 1000,
+    windowMs,
     max: 120,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: options?.store ?? buildRateLimitStore('sim-history:', windowMs),
     keyGenerator: resolveHistoryRateLimitKey,
     message: {
       error: 'RATE_LIMIT_EXCEEDED',
@@ -75,7 +79,7 @@ function validatePublicIdOrRespond(rawId: unknown, res: Response): string | null
 }
 
 export function createSimulationHistoryRouter(
-  receiptStore: SimulationExecutionReceiptStore = defaultSimulationReceiptStore
+  receiptStore: SimulationReceiptStoreLike = resolveDefaultReceiptStore()
 ) {
   const router = Router();
   const historyLimiter = buildSimulationHistoryRateLimiter();

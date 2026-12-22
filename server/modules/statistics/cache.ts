@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import {
+  PgStatisticsCacheStore,
+  type StatisticsCacheKeyDescriptor,
+} from './pg-cache.ts';
 
 interface CacheEntry<T> {
   value: T;
@@ -78,7 +82,70 @@ class StatisticsCacheStore {
 }
 
 export const statisticsCache = new StatisticsCacheStore();
+export const sharedStatisticsCache = new PgStatisticsCacheStore();
 
-export function invalidateStatisticsCache(lotteryId: number): void {
-  statisticsCache.invalidateLottery(lotteryId);
+function useSharedCache(): boolean {
+  if (process.env.ENABLE_PG_SHARED_STATE_IN_TESTS === 'true') {
+    return true;
+  }
+  return process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true';
+}
+
+export async function prepareStatisticsCacheKey(params: {
+  lotteryId: number;
+  datasetVersion: string;
+  endpoint: string;
+  queryKey: Record<string, unknown>;
+}): Promise<StatisticsCacheKeyDescriptor | null> {
+  if (!useSharedCache()) {
+    const key = statisticsCache.buildKey(params);
+    return {
+      key,
+      lotteryId: params.lotteryId,
+      epoch: 0,
+    };
+  }
+  try {
+    const epoch = await sharedStatisticsCache.getEpoch(params.lotteryId);
+    return sharedStatisticsCache.buildKeyWithEpoch({
+      ...params,
+      epoch,
+    });
+  } catch (error) {
+    console.warn(
+      '[statistics-cache] Failed to read shared cache epoch (treating as miss):',
+      error instanceof Error ? error.message : String(error)
+    );
+    return null;
+  }
+}
+
+export async function readStatisticsCache<T>(
+  descriptor: StatisticsCacheKeyDescriptor | null
+): Promise<T | null> {
+  if (!descriptor) return null;
+  if (!useSharedCache()) {
+    return statisticsCache.get<T>(descriptor.key);
+  }
+  return sharedStatisticsCache.get<T>(descriptor);
+}
+
+export async function writeStatisticsCache<T>(
+  descriptor: StatisticsCacheKeyDescriptor | null,
+  value: T
+): Promise<void> {
+  if (!descriptor) return;
+  if (!useSharedCache()) {
+    statisticsCache.set(descriptor.key, value);
+    return;
+  }
+  await sharedStatisticsCache.set(descriptor, value);
+}
+
+export async function invalidateStatisticsCache(lotteryId: number): Promise<void> {
+  if (!useSharedCache()) {
+    statisticsCache.invalidateLottery(lotteryId);
+    return;
+  }
+  await sharedStatisticsCache.invalidateLottery(lotteryId);
 }

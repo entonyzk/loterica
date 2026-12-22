@@ -33,7 +33,7 @@ export function activeSimulationPredicate(): SQL | undefined {
 /**
  * Job 1 — Exclusão Lógica de registros expirados (lote de até 500, `FOR UPDATE SKIP LOCKED`).
  * Registros legados com `retention_expires_at IS NULL` NUNCA são selecionados.
- * NOTA: Nenhum job automático é executado na Etapa 5.4 — Fase 2.
+ * Ordenação alinhada ao índice parcial `idx_simulations_retention_soft_delete(retention_expires_at, id)`.
  */
 export const SELECT_EXPIRED_FOR_SOFT_DELETE_SQL = `
   SELECT id, user_id, public_id, retention_expires_at
@@ -42,7 +42,7 @@ export const SELECT_EXPIRED_FOR_SOFT_DELETE_SQL = `
     AND status IS DISTINCT FROM 'deleted'
     AND retention_expires_at IS NOT NULL
     AND retention_expires_at <= NOW()
-  ORDER BY id ASC
+  ORDER BY retention_expires_at ASC, id ASC
   LIMIT ${SIMULATION_RETENTION_BATCH_SIZE}
   FOR UPDATE SKIP LOCKED
 `;
@@ -50,7 +50,7 @@ export const SELECT_EXPIRED_FOR_SOFT_DELETE_SQL = `
 /**
  * Job 2 — Purga Física EXCLUSIVAMENTE após 30 dias da exclusão lógica.
  * Nunca remove registros apenas porque `retention_expires_at` expirou.
- * NOTA: Nenhum job automático é executado na Etapa 5.4 — Fase 2.
+ * Ordenação alinhada ao índice parcial `idx_simulations_purge_eligible(deleted_at, id)`.
  */
 export const SELECT_SOFT_DELETED_FOR_PURGE_SQL = `
   SELECT id
@@ -58,7 +58,7 @@ export const SELECT_SOFT_DELETED_FOR_PURGE_SQL = `
   WHERE status = 'deleted'
     AND deleted_at IS NOT NULL
     AND deleted_at <= NOW() - INTERVAL '${SIMULATION_SOFT_DELETE_QUARANTINE_DAYS} days'
-  ORDER BY id ASC
+  ORDER BY deleted_at ASC, id ASC
   LIMIT ${SIMULATION_RETENTION_BATCH_SIZE}
   FOR UPDATE SKIP LOCKED
 `;

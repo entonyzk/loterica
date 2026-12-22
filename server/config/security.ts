@@ -1,7 +1,8 @@
 import type { CorsOptions, CorsOptionsDelegate } from 'cors';
 import type { Request } from 'express';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator, type Store } from 'express-rate-limit';
 import type { HelmetOptions } from 'helmet';
+import { PgRateLimitStore } from '../modules/shared-state/pg-rate-limit-store.ts';
 
 export class CorsForbiddenError extends Error {
   public readonly statusCode = 403;
@@ -117,12 +118,29 @@ function resolveUserOrIpRateLimitKey(req: Request): string {
   return ipKeyGenerator(req.ip ?? '127.0.0.1');
 }
 
-export function buildSimulationRateLimiter() {
+export function isIsolatedTestRuntime(): boolean {
+  if (process.env.ENABLE_PG_SHARED_STATE_IN_TESTS === 'true') {
+    return false;
+  }
+  return process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+}
+
+export function buildRateLimitStore(prefix: string, windowMs: number): Store | undefined {
+  if (isIsolatedTestRuntime()) {
+    return undefined;
+  }
+  return new PgRateLimitStore({ prefix, windowMs });
+}
+
+export function buildSimulationRateLimiter(options?: { store?: Store }) {
+  const windowMs = 5 * 60 * 1000;
   return rateLimit({
-    windowMs: 5 * 60 * 1000,
+    windowMs,
     max: 12,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: options?.store ?? buildRateLimitStore('sim:', windowMs),
     keyGenerator: resolveUserOrIpRateLimitKey,
     message: {
       error: 'RATE_LIMIT_EXCEEDED',
@@ -131,12 +149,15 @@ export function buildSimulationRateLimiter() {
   });
 }
 
-export function buildHeavySimulationRateLimiter() {
+export function buildHeavySimulationRateLimiter(options?: { store?: Store }) {
+  const windowMs = 2 * 60 * 1000;
   return rateLimit({
-    windowMs: 2 * 60 * 1000,
+    windowMs,
     max: 3,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: options?.store ?? buildRateLimitStore('sim-heavy:', windowMs),
     keyGenerator: resolveUserOrIpRateLimitKey,
     skip: (req: Request) => {
       const n = Number(
@@ -152,12 +173,19 @@ export function buildHeavySimulationRateLimiter() {
   });
 }
 
-export function buildPythonMathRateLimiter(options?: { windowMs?: number; max?: number }) {
+export function buildPythonMathRateLimiter(options?: {
+  windowMs?: number;
+  max?: number;
+  store?: Store;
+}) {
+  const windowMs = options?.windowMs ?? 5 * 60 * 1000;
   return rateLimit({
-    windowMs: options?.windowMs ?? 5 * 60 * 1000,
+    windowMs,
     max: options?.max ?? 60,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: options?.store ?? buildRateLimitStore('py-math:', windowMs),
     keyGenerator: resolveUserOrIpRateLimitKey,
     message: {
       error: 'RATE_LIMIT_EXCEEDED',
@@ -167,12 +195,19 @@ export function buildPythonMathRateLimiter(options?: { windowMs?: number; max?: 
   });
 }
 
-export function buildPythonHeavyMathRateLimiter(options?: { windowMs?: number; max?: number }) {
+export function buildPythonHeavyMathRateLimiter(options?: {
+  windowMs?: number;
+  max?: number;
+  store?: Store;
+}) {
+  const windowMs = options?.windowMs ?? 5 * 60 * 1000;
   return rateLimit({
-    windowMs: options?.windowMs ?? 5 * 60 * 1000,
+    windowMs,
     max: options?.max ?? 20,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: false,
+    store: options?.store ?? buildRateLimitStore('py-heavy:', windowMs),
     keyGenerator: resolveUserOrIpRateLimitKey,
     message: {
       error: 'RATE_LIMIT_EXCEEDED',

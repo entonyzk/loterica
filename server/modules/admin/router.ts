@@ -95,8 +95,6 @@ adminRouter.post(
         maxBatches: body.maxBatches,
         triggeredBy: 'admin_api',
         actorUserId: req.dbUser?.id ?? null,
-        actorUid: req.dbUser?.uid ?? null,
-        ipAddress: req.ip ?? null,
       });
 
       if (result.status === 'skipped_already_running') {

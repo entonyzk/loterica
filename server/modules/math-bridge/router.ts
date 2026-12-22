@@ -11,6 +11,7 @@ import {
 } from '../../../src/modules/probabilities/specialized.ts';
 import { validateBody } from '../../middleware/validate.ts';
 import {
+  ConcurrencyLeaseLostError,
   ConcurrencyStorageError,
   PgSimulationConcurrencyGuard,
   type ConcurrencyGuardLike,
@@ -170,8 +171,24 @@ export interface CreateMathRouterOptions {
   pythonHeavyRateLimiter?: RequestHandler;
 }
 
+interface LeaseAwareAuthRequest extends AuthRequest {
+  concurrencyLease?: ConcurrencyLeaseHandle;
+}
+
+function handleLeaseLostIfThrown(error: unknown, res: Response): boolean {
+  if (error instanceof ConcurrencyLeaseLostError) {
+    res.status(error.statusCode).json({
+      error: error.code,
+      reason: error.reason,
+      message: error.message,
+    });
+    return true;
+  }
+  return false;
+}
+
 function createConcurrencyMiddleware(guard: ConcurrencyGuardLike): RequestHandler {
-  return async (req: AuthRequest, res: Response, next: NextFunction) => {
+  return async (req: LeaseAwareAuthRequest, res: Response, next: NextFunction) => {
     const uid = req.dbUser?.uid;
     if (!uid) {
       return res.status(401).json({
@@ -208,6 +225,7 @@ function createConcurrencyMiddleware(guard: ConcurrencyGuardLike): RequestHandle
 
     const lease: ConcurrencyLeaseHandle | undefined =
       'lease' in acquired ? acquired.lease : undefined;
+    req.concurrencyLease = lease;
 
     let released = false;
     const releaseOnce = () => {
@@ -387,21 +405,26 @@ export function createMathRouter(
     pythonMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(theoreticalRequestSchema),
-    async (req, res) => {
+    async (req: LeaseAwareAuthRequest, res) => {
     try {
       const payload = req.body as z.infer<typeof theoreticalRequestSchema>;
       const validated = await resolveAndValidateTheoreticalInput(payload, repository);
+      const lease = req.concurrencyLease;
+      lease?.assertHealthy();
       const result = await requestPythonTheoreticalProbability({
         lotteryCode: validated.lotteryCode,
         universeSize: validated.universeSize,
         drawnCount: validated.drawnCount,
         chosenCount: validated.chosenCount,
+        signal: lease?.signal,
       });
+      lease?.assertHealthy();
       return res.json({
         ...result,
         modalityContext: validated.modalityContext,
       });
     } catch (error) {
+      if (handleLeaseLostIfThrown(error, res)) return;
       if (error instanceof ModalityValidationError) {
         return res.status(error.statusCode).json({
           error: error.code,
@@ -431,7 +454,7 @@ export function createMathRouter(
     pythonMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(specializedRequestSchema),
-    async (req, res) => {
+    async (req: LeaseAwareAuthRequest, res) => {
     try {
       const payload = req.body as z.infer<typeof specializedRequestSchema>;
       if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -470,6 +493,8 @@ export function createMathRouter(
         }
       }
 
+      const lease = req.concurrencyLease;
+      lease?.assertHealthy();
       const result = await requestPythonSpecializedProbability({
         lotteryCode: ctx.lotteryCode,
         mathModelType: ctx.mathModelType,
@@ -484,12 +509,15 @@ export function createMathRouter(
         priceSource: ctx.priceSource,
         simpleGamesCount: payload.simpleGamesCount,
         simpleBets: normalizedBets,
+        signal: lease?.signal,
       });
+      lease?.assertHealthy();
       return res.json({
         ...result,
         modalityContext: ctx,
       });
     } catch (error) {
+      if (handleLeaseLostIfThrown(error, res)) return;
       if (error instanceof ModalityValidationError) {
         return res.status(error.statusCode).json({
           error: error.code,
@@ -526,7 +554,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsAnalyzeRequestSchema),
-    async (req, res) => {
+    async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsAnalyzeRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -547,6 +575,8 @@ export function createMathRouter(
           });
         }
         const ctx = validated.modalityContext;
+        const lease = req.concurrencyLease;
+        lease?.assertHealthy();
         const result = await requestPythonCombinationsAnalyze({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -565,12 +595,15 @@ export function createMathRouter(
           desiredGamesCount: payload.desiredGamesCount,
           maxBudgetCents: payload.maxBudgetCents,
           bets: payload.bets,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
+        if (handleLeaseLostIfThrown(error, res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -595,7 +628,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsCoverageRequestSchema),
-    async (req, res) => {
+    async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsCoverageRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -616,6 +649,8 @@ export function createMathRouter(
           });
         }
         const ctx = validated.modalityContext;
+        const lease = req.concurrencyLease;
+        lease?.assertHealthy();
         const result = await requestPythonCombinationsCoverage({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -630,12 +665,15 @@ export function createMathRouter(
           poolNumbers: payload.poolNumbers,
           fixedNumbers: payload.fixedNumbers,
           excludedNumbers: payload.excludedNumbers,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
+        if (handleLeaseLostIfThrown(error, res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -660,7 +698,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsGenerateRequestSchema),
-    async (req, res) => {
+    async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsGenerateRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -681,6 +719,8 @@ export function createMathRouter(
           });
         }
         const ctx = validated.modalityContext;
+        const lease = req.concurrencyLease;
+        lease?.assertHealthy();
         const result = await requestPythonCombinationsGenerate({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -706,12 +746,15 @@ export function createMathRouter(
           minSum: payload.minSum,
           maxSum: payload.maxSum,
           maxConsecutive: payload.maxConsecutive,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
+        if (handleLeaseLostIfThrown(error, res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }
@@ -736,7 +779,7 @@ export function createMathRouter(
     pythonHeavyMathLimiter,
     pythonConcurrencyMiddleware,
     validateBody(combinationsCompareRequestSchema),
-    async (req, res) => {
+    async (req: LeaseAwareAuthRequest, res) => {
       try {
         const payload = req.body as z.infer<typeof combinationsCompareRequestSchema>;
         if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
@@ -772,6 +815,8 @@ export function createMathRouter(
             });
           }
         }
+        const lease = req.concurrencyLease;
+        lease?.assertHealthy();
         const result = await requestPythonCombinationsCompare({
           lotteryCode: ctx.lotteryCode,
           mathModelType: ctx.mathModelType,
@@ -784,12 +829,15 @@ export function createMathRouter(
           priceUpdatedAt: ctx.priceUpdatedAt,
           priceSource: ctx.priceSource,
           strategies: payload.strategies,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         return res.json({
           ...result,
           modalityContext: ctx,
         });
       } catch (error) {
+        if (handleLeaseLostIfThrown(error, res)) return;
         if (error instanceof ModalityValidationError) {
           return res.status(error.statusCode).json({ error: error.code, message: error.message });
         }

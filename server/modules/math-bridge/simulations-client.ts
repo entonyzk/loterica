@@ -11,6 +11,10 @@ import type {
   TariffRecordHttpPayload,
   ValidatedSimulationModalityContext,
 } from './modality-validator.ts';
+import {
+  ConcurrencyLeaseLostError,
+  createLinkedAbortSignal,
+} from '../shared-state/pg-concurrency-guard.ts';
 
 export const MAX_SEED_VALUE = 9_223_372_036_854_775_807n; // 2^63 - 1
 export const DECIMAL_SEED_REGEX = /^(0|[1-9][0-9]{0,18})$/;
@@ -877,11 +881,13 @@ export function validateScenarioCompareIntegrity(
 async function postPythonSimulationEndpoint<T>(
   path: string,
   body: Record<string, unknown>,
-  schema: z.ZodType<T>
+  schema: z.ZodType<T>,
+  externalSignal?: AbortSignal
 ): Promise<T> {
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineSimulationTimeoutMs();
   const authHeaders = buildPythonServiceAuthHeaders();
+  const linked = createLinkedAbortSignal(timeoutMs, externalSignal);
 
   let response: Response;
   try {
@@ -893,9 +899,20 @@ async function postPythonSimulationEndpoint<T>(
         ...authHeaders,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: linked.signal,
     });
   } catch (error) {
+    if (linked.wasExternalAbort()) {
+      const reason = externalSignal?.reason;
+      if (reason instanceof ConcurrencyLeaseLostError) {
+        throw reason;
+      }
+      throw new ConcurrencyLeaseLostError(
+        'LEASE_EXPIRED_OR_REMOVED',
+        `Simulação ${path} cancelada após perda do lease de concorrência.`,
+        { cause: error }
+      );
+    }
     const isTimeout =
       error instanceof Error &&
       (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -908,6 +925,8 @@ async function postPythonSimulationEndpoint<T>(
         : 'Motor matemático Python indisponível. Nenhuma simulação foi fabricada localmente.',
       { cause: error }
     );
+  } finally {
+    linked.cleanup();
   }
 
   if (isPythonServiceAuthRejection(response.status)) {
@@ -998,6 +1017,7 @@ function buildPublicModalityContextSummary(ctx: ValidatedSimulationModalityConte
 export async function requestPythonMonteCarloSimulate(params: {
   modality: ValidatedSimulationModalityContext;
   input: PublicMonteCarloSimulateRequest;
+  signal?: AbortSignal;
 }) {
   const { modality, input } = params;
   const pythonPayload: Record<string, unknown> = {
@@ -1018,7 +1038,8 @@ export async function requestPythonMonteCarloSimulate(params: {
   const data = await postPythonSimulationEndpoint(
     '/v1/monte-carlo/simulate',
     pythonPayload,
-    pythonMonteCarloSimulateResponseSchema
+    pythonMonteCarloSimulateResponseSchema,
+    params.signal
   );
 
   validateMonteCarloSimulateIntegrity(
@@ -1045,6 +1066,7 @@ export async function requestPythonMonteCarloSimulate(params: {
 export async function requestPythonMonteCarloCompare(params: {
   modality: ValidatedSimulationModalityContext;
   input: PublicMonteCarloCompareRequest;
+  signal?: AbortSignal;
 }) {
   const { modality, input } = params;
   const pythonPayload: Record<string, unknown> = {
@@ -1068,7 +1090,8 @@ export async function requestPythonMonteCarloCompare(params: {
   const data = await postPythonSimulationEndpoint(
     '/v1/monte-carlo/compare',
     pythonPayload,
-    pythonMonteCarloCompareResponseSchema
+    pythonMonteCarloCompareResponseSchema,
+    params.signal
   );
 
   validateMonteCarloCompareIntegrity(
@@ -1093,6 +1116,7 @@ export async function requestPythonScenarioCompare(params: {
   modality: ValidatedSimulationModalityContext;
   input: PublicScenarioCompareRequest;
   tariffRecords?: TariffRecordHttpPayload[];
+  signal?: AbortSignal;
 }) {
   const { modality, input } = params;
   const tariffRecords = params.tariffRecords ?? modality.tariffRecords;
@@ -1120,7 +1144,8 @@ export async function requestPythonScenarioCompare(params: {
   const data = await postPythonSimulationEndpoint(
     '/v1/scenarios/compare',
     pythonPayload,
-    pythonScenarioCompareResponseSchema
+    pythonScenarioCompareResponseSchema,
+    params.signal
   );
 
   validateScenarioCompareIntegrity(

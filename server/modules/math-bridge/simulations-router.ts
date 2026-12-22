@@ -25,6 +25,7 @@ import {
   validateSimulationBetsAgainstModality,
 } from './simulations-client.ts';
 import {
+  ConcurrencyLeaseLostError,
   ConcurrencyStorageError,
   PgSimulationConcurrencyGuard,
   type ConcurrencyGuardLike,
@@ -134,6 +135,13 @@ function enforceTrackMemoryPolicy(
 }
 
 function handleSimulationError(error: unknown, res: Response, routeLabel: string) {
+  if (error instanceof ConcurrencyLeaseLostError) {
+    return res.status(error.statusCode).json({
+      error: error.code,
+      reason: error.reason,
+      message: error.message,
+    });
+  }
   if (error instanceof ModalityValidationError) {
     return res.status(error.statusCode).json({
       error: error.code,
@@ -300,10 +308,13 @@ export function createSimulationRouters(
           });
         }
 
+        lease?.assertHealthy();
         const result = await requestPythonMonteCarloSimulate({
           modality,
           input: payload,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         const persistenceInfo = await recordReceiptSafely({
           routeLabel: '/api/simulations/monte-carlo',
           userId: req.dbUser?.id,
@@ -403,10 +414,13 @@ export function createSimulationRouters(
           });
         }
 
+        lease?.assertHealthy();
         const result = await requestPythonMonteCarloCompare({
           modality,
           input: payload,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         const persistenceInfo = await recordReceiptSafely({
           routeLabel: '/api/simulations/compare',
           userId: req.dbUser?.id,
@@ -507,11 +521,14 @@ export function createSimulationRouters(
           });
         }
 
+        lease?.assertHealthy();
         const result = await requestPythonScenarioCompare({
           modality,
           input: payload,
           tariffRecords: modality.tariffRecords,
+          signal: lease?.signal,
         });
+        lease?.assertHealthy();
         const persistenceInfo = await recordReceiptSafely({
           routeLabel: '/api/scenarios/compare',
           userId: req.dbUser?.id,

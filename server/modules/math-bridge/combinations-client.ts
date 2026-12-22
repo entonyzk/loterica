@@ -10,6 +10,10 @@ import {
   validateCombinatorialParams,
 } from './client.ts';
 import { isPythonServiceAuthRejection } from './service-auth.ts';
+import {
+  ConcurrencyLeaseLostError,
+  createLinkedAbortSignal,
+} from '../shared-state/pg-concurrency-guard.ts';
 
 export type GenerationMethod =
   | 'exhaustive'
@@ -811,11 +815,13 @@ export function validatePythonCompareIntegrity(
 async function postPythonCombinationsEndpoint<T>(
   path: string,
   body: Record<string, unknown>,
-  schema: z.ZodType<T>
+  schema: z.ZodType<T>,
+  externalSignal?: AbortSignal
 ): Promise<T> {
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
   const authHeaders = buildPythonServiceAuthHeaders();
+  const linked = createLinkedAbortSignal(timeoutMs, externalSignal);
 
   let response: Response;
   try {
@@ -827,9 +833,20 @@ async function postPythonCombinationsEndpoint<T>(
         ...authHeaders,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: linked.signal,
     });
   } catch (error) {
+    if (linked.wasExternalAbort()) {
+      const reason = externalSignal?.reason;
+      if (reason instanceof ConcurrencyLeaseLostError) {
+        throw reason;
+      }
+      throw new ConcurrencyLeaseLostError(
+        'LEASE_EXPIRED_OR_REMOVED',
+        `Operação combinatória ${path} cancelada após perda do lease de concorrência.`,
+        { cause: error }
+      );
+    }
     const isTimeout =
       error instanceof Error &&
       (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -842,6 +859,8 @@ async function postPythonCombinationsEndpoint<T>(
         : 'Motor matemático Python indisponível. Nenhuma operação combinatória foi simulada localmente.',
       { cause: error }
     );
+  } finally {
+    linked.cleanup();
   }
 
   if (isPythonServiceAuthRejection(response.status)) {
@@ -920,6 +939,7 @@ export async function requestPythonCombinationsAnalyze(params: {
   desiredGamesCount: number;
   maxBudgetCents?: number | null;
   bets?: number[][];
+  signal?: AbortSignal;
 }) {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const data = await postPythonCombinationsEndpoint(
@@ -948,7 +968,8 @@ export async function requestPythonCombinationsAnalyze(params: {
       ...(params.maxBudgetCents !== undefined ? { max_budget_cents: params.maxBudgetCents } : {}),
       ...(params.bets !== undefined ? { bets: params.bets } : {}),
     },
-    pythonCombinationsAnalyzeResponseSchema
+    pythonCombinationsAnalyzeResponseSchema,
+    params.signal
   );
 
   validatePythonCombinationsAnalyzeIntegrity(
@@ -980,6 +1001,7 @@ export async function requestPythonCombinationsCoverage(params: {
   poolNumbers?: number[];
   fixedNumbers?: number[];
   excludedNumbers?: number[];
+  signal?: AbortSignal;
 }) {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const fixedNumbers = params.fixedNumbers ?? [];
@@ -1006,7 +1028,8 @@ export async function requestPythonCombinationsCoverage(params: {
       excluded_numbers: excludedNumbers,
       ...(params.poolNumbers !== undefined ? { pool_numbers: params.poolNumbers } : {}),
     },
-    pythonCoverageResponseSchema
+    pythonCoverageResponseSchema,
+    params.signal
   );
 
   validatePythonCoverageIntegrity(
@@ -1050,6 +1073,7 @@ export async function requestPythonCombinationsGenerate(params: {
   minSum?: number;
   maxSum?: number;
   maxConsecutive?: number;
+  signal?: AbortSignal;
 }) {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const data = await postPythonCombinationsEndpoint(
@@ -1085,7 +1109,8 @@ export async function requestPythonCombinationsGenerate(params: {
       ...(params.maxSum !== undefined ? { max_sum: params.maxSum } : {}),
       ...(params.maxConsecutive !== undefined ? { max_consecutive: params.maxConsecutive } : {}),
     },
-    pythonGenerateResponseSchema
+    pythonGenerateResponseSchema,
+    params.signal
   );
 
   validatePythonGenerateIntegrity(
@@ -1129,6 +1154,7 @@ export async function requestPythonCombinationsCompare(params: {
     maxBudgetCents?: number | null;
     bets?: number[][];
   }>;
+  signal?: AbortSignal;
 }) {
   const data = await postPythonCombinationsEndpoint(
     '/v1/combinations/compare',
@@ -1161,7 +1187,8 @@ export async function requestPythonCombinationsCompare(params: {
         ...(s.bets !== undefined ? { bets: s.bets } : {}),
       })),
     },
-    pythonCompareResponseSchema
+    pythonCompareResponseSchema,
+    params.signal
   );
 
   validatePythonCompareIntegrity(

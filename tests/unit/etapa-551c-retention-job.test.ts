@@ -6,6 +6,10 @@ import {
   clampBatchSize,
   runRetentionJob,
 } from '../../server/modules/simulation-persistence/retention-job.ts';
+import {
+  RETENTION_CLI_EXIT_CODES,
+  resolveRetentionCliOutcome,
+} from '../../server/scripts/run-retention.ts';
 import { adminRouter } from '../../server/modules/admin/router.ts';
 import { adminAuth } from '../../src/lib/firebase-admin.ts';
 import * as dbUsers from '../../src/db/users.ts';
@@ -57,6 +61,24 @@ class FakeRetentionPostgres {
       this.lockUnlockCount += 1;
       return { rows: [{ pg_advisory_unlock: true } as unknown as T], rowCount: 1 };
     }
+    if (
+      sql.startsWith("UPDATE retention_job_runs SET status = 'failed', finished_at = NOW()") &&
+      sql.includes("WHERE status = 'running' AND finished_at IS NULL")
+    ) {
+      const reason = String(values[0]);
+      const recovered: Record<string, unknown>[] = [];
+      for (const row of this.runs.values()) {
+        if (row.status === 'running' && (row.finished_at === null || row.finished_at === undefined)) {
+          row.status = 'failed';
+          row.finished_at = new Date(this.nowMs);
+          if (!row.error_summary || String(row.error_summary).trim() === '') {
+            row.error_summary = reason;
+          }
+          recovered.push({ ...row });
+        }
+      }
+      return { rows: recovered as unknown as T[], rowCount: recovered.length };
+    }
     if (sql.startsWith('INSERT INTO retention_job_runs')) {
       const [id, jobType, triggeredBy, actorUserId, batchSize, maxBatches] = values;
       this.runs.set(String(id), {
@@ -72,6 +94,7 @@ class FakeRetentionPostgres {
         purged_count: 0,
         ephemeral_cleaned_count: 0,
         last_cursor_id: null,
+        finished_at: null,
         error_summary: null,
       });
       return { rows: [], rowCount: 1 };
@@ -96,17 +119,18 @@ class FakeRetentionPostgres {
         row.purged_count = values[4];
         row.ephemeral_cleaned_count = values[5];
         row.last_cursor_id = values[6];
+        row.finished_at = new Date(this.nowMs);
         row.error_summary = values[7];
       }
       return { rows: [], rowCount: row ? 1 : 0 };
     }
     if (sql.startsWith('INSERT INTO audit_logs')) {
       this.auditLogs.push({
+        sql,
         actor_user_id: values[0],
-        actor_uid: values[1],
+        operation: values[1],
         target_id: values[2],
         change_details: JSON.parse(String(values[3])),
-        ip_address: values[4],
       });
       return { rows: [], rowCount: 1 };
     }
@@ -344,7 +368,6 @@ describe('Etapa 5.5.1-C (F-10) — Job de retenção e proteção administrativa
     const failed = await runRetentionJob({
       triggeredBy: 'admin_api',
       actorUserId: 9,
-      actorUid: 'admin-uid',
       jobType: 'soft_delete_expired',
       poolFactory: () => fakeDb.asPool(),
     });
@@ -359,6 +382,172 @@ describe('Etapa 5.5.1-C (F-10) — Job de retenção e proteção administrativa
     expect(fakeDb.advisoryLockHeld).toBe(false);
     expect(fakeDb.lockUnlockCount).toBe(1);
     expect(fakeDb.auditLogs.length).toBe(1);
+
+    // Privacidade estrita: nunca gravar actor_uid, ip_address, e-mail, UID ou payloads.
+    const audit = fakeDb.auditLogs[0];
+    expect(String(audit.sql)).not.toContain('actor_uid');
+    expect(String(audit.sql)).not.toContain('ip_address');
+    expect(audit.actor_user_id).toBe(9);
+    expect(audit.operation).toBe('RETENTION_JOB_RUN');
+    const details = audit.change_details as Record<string, unknown>;
+    expect(details).not.toHaveProperty('actorUid');
+    expect(details).not.toHaveProperty('actor_uid');
+    expect(details).not.toHaveProperty('ipAddress');
+    expect(details).not.toHaveProperty('ip_address');
+    expect(details).not.toHaveProperty('email');
+    expect(details).not.toHaveProperty('uid');
+    expect(details).not.toHaveProperty('resultPayload');
+    expect(details).not.toHaveProperty('parameters');
+    expect(details).toMatchObject({
+      jobType: 'soft_delete_expired',
+      status: 'failed',
+      triggeredBy: 'admin_api',
+      retentionDays: 365,
+      quarantineDays: 30,
+    });
+  });
+
+  it('recupera execuções interrompidas sob advisory lock preservando finalizadas, contadores e evitando auditoria duplicada', async () => {
+    const fakeDb = new FakeRetentionPostgres();
+    const completedFinishedAt = new Date(fakeDb.nowMs - 3_600_000);
+    fakeDb.runs.set('run-completed', {
+      id: 'run-completed',
+      job_type: 'full_cycle',
+      status: 'completed',
+      triggered_by: 'cli_cron',
+      actor_user_id: null,
+      batch_size: 500,
+      max_batches: 50,
+      batches_processed: 4,
+      soft_deleted_count: 12,
+      purged_count: 3,
+      ephemeral_cleaned_count: 8,
+      last_cursor_id: 99,
+      finished_at: completedFinishedAt,
+      error_summary: null,
+    });
+    fakeDb.runs.set('run-interrupted', {
+      id: 'run-interrupted',
+      job_type: 'full_cycle',
+      status: 'running',
+      triggered_by: 'cli_cron',
+      actor_user_id: null,
+      batch_size: 500,
+      max_batches: 50,
+      batches_processed: 2,
+      soft_deleted_count: 7,
+      purged_count: 1,
+      ephemeral_cleaned_count: 4,
+      last_cursor_id: 42,
+      finished_at: null,
+      error_summary: null,
+    });
+
+    // Duas tentativas simultâneas: apenas uma adquire o advisory lock e recupera.
+    const [first, second] = await Promise.all([
+      runRetentionJob({
+        triggeredBy: 'cli_cron',
+        jobType: 'ephemeral_state_cleanup',
+        poolFactory: () => fakeDb.asPool(),
+      }),
+      runRetentionJob({
+        triggeredBy: 'cli_cron',
+        jobType: 'ephemeral_state_cleanup',
+        poolFactory: () => fakeDb.asPool(),
+      }),
+    ]);
+
+    const outcomes = [first, second];
+    const executed = outcomes.find((r) => r.status === 'completed');
+    const skipped = outcomes.find((r) => r.status === 'skipped_already_running');
+    expect(executed).toBeDefined();
+    expect(skipped).toEqual({
+      status: 'skipped_already_running',
+      jobType: 'ephemeral_state_cleanup',
+      reason: 'ADVISORY_LOCK_BUSY',
+    });
+    if (executed && executed.status === 'completed') {
+      expect(executed.recoveredInterruptedRuns).toBe(1);
+    }
+
+    // Execução finalizada anterior permanece intocada.
+    const completedRow = fakeDb.runs.get('run-completed')!;
+    expect(completedRow.status).toBe('completed');
+    expect(completedRow.finished_at).toEqual(completedFinishedAt);
+    expect(completedRow.soft_deleted_count).toBe(12);
+
+    // Execução interrompida vira 'failed', recebe finished_at e preserva contadores confirmados.
+    const recoveredRow = fakeDb.runs.get('run-interrupted')!;
+    expect(recoveredRow.status).toBe('failed');
+    expect(recoveredRow.finished_at).toBeInstanceOf(Date);
+    expect(String(recoveredRow.error_summary)).toContain('INTERRUPTED_RUN_RECOVERED');
+    expect(recoveredRow.batches_processed).toBe(2);
+    expect(recoveredRow.soft_deleted_count).toBe(7);
+    expect(recoveredRow.purged_count).toBe(1);
+    expect(recoveredRow.ephemeral_cleaned_count).toBe(4);
+
+    // Exatamente 1 log de recuperação (sem duplicidade) e sem actor_uid/ip_address.
+    const recoveryAudits = fakeDb.auditLogs.filter((a) => a.operation === 'RETENTION_JOB_RECOVERED');
+    expect(recoveryAudits).toHaveLength(1);
+    expect(recoveryAudits[0].target_id).toBe('run-interrupted');
+    expect(String(recoveryAudits[0].sql)).not.toContain('actor_uid');
+    expect(String(recoveryAudits[0].sql)).not.toContain('ip_address');
+    expect((recoveryAudits[0].change_details as Record<string, unknown>).softDeletedCount).toBe(7);
+
+    // Nova execução subsequente não encontra nada a recuperar nem duplica auditoria.
+    const third = await runRetentionJob({
+      triggeredBy: 'cli_cron',
+      jobType: 'ephemeral_state_cleanup',
+      poolFactory: () => fakeDb.asPool(),
+    });
+    expect(third.status).toBe('completed');
+    if (third.status === 'completed') {
+      expect(third.recoveredInterruptedRuns).toBe(0);
+    }
+    expect(fakeDb.auditLogs.filter((a) => a.operation === 'RETENTION_JOB_RECOVERED')).toHaveLength(1);
+  });
+
+  it('retorna códigos de saída corretos no CLI para completed, partial, failed e skipped_already_running', () => {
+    const base = {
+      runId: '11111111-1111-4111-8111-111111111111',
+      jobType: 'full_cycle' as const,
+      triggeredBy: 'cli_cron' as const,
+      retentionDays: 365,
+      quarantineDays: 30,
+      batchSize: 500,
+      maxBatches: 50,
+      batchesProcessed: 1,
+      softDeletedCount: 0,
+      purgedCount: 0,
+      ephemeralCleanedCount: 0,
+      ephemeralBreakdown: { receipts: 0, leases: 0, rateLimits: 0, statisticsCache: 0 },
+      lastCursorId: null,
+      durationMs: 12,
+      recoveredInterruptedRuns: 0,
+    };
+
+    const completed = resolveRetentionCliOutcome({ ...base, status: 'completed' });
+    expect(completed.exitCode).toBe(RETENTION_CLI_EXIT_CODES.COMPLETED);
+    expect(completed.exitCode).toBe(0);
+    expect(completed.stderrMessage).toBeNull();
+
+    const partial = resolveRetentionCliOutcome({ ...base, status: 'partial' });
+    expect(partial.exitCode).toBe(RETENTION_CLI_EXIT_CODES.PARTIAL);
+    expect(partial.exitCode).not.toBe(0);
+    expect(partial.stderrMessage).toContain('incompleta');
+
+    const failed = resolveRetentionCliOutcome({ ...base, status: 'failed', errorSummary: 'boom' });
+    expect(failed.exitCode).toBe(RETENTION_CLI_EXIT_CODES.FAILED);
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stderrMessage).toContain('falhou');
+
+    const skipped = resolveRetentionCliOutcome({
+      status: 'skipped_already_running',
+      jobType: 'full_cycle',
+      reason: 'ADVISORY_LOCK_BUSY',
+    });
+    expect(skipped.exitCode).toBe(RETENTION_CLI_EXIT_CODES.SKIPPED_ALREADY_RUNNING);
+    expect(skipped.stderrMessage).toContain('NÃO foi concluída');
   });
 
   it('protege POST /api/admin/retention/run com RBAC e rejeita alteração de dias de retenção pelo cliente', async () => {

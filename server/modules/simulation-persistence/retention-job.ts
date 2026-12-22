@@ -26,8 +26,6 @@ export interface RunRetentionJobOptions {
   jobType?: RetentionJobType;
   triggeredBy: RetentionTriggeredBy;
   actorUserId?: number | null;
-  actorUid?: string | null;
-  ipAddress?: string | null;
   batchSize?: number;
   maxBatches?: number;
   poolFactory?: () => Pick<Pool, 'connect' | 'query'>;
@@ -63,6 +61,7 @@ export interface RetentionJobExecutedResult {
   ephemeralBreakdown: EphemeralCleanupBreakdown;
   lastCursorId: number | null;
   durationMs: number;
+  recoveredInterruptedRuns: number;
   errorSummary?: string;
 }
 
@@ -199,26 +198,30 @@ async function finalizeRunRecord(
   );
 }
 
+const INTERRUPTED_RUN_REASON =
+  'INTERRUPTED_RUN_RECOVERED: execução anterior permaneceu em status running e foi recuperada após aquisição do advisory lock global.';
+
 async function insertRetentionAuditLog(
   pool: Pick<Pool, 'query'>,
   params: {
+    operation?: 'RETENTION_JOB_RUN' | 'RETENTION_JOB_RECOVERED';
     runId: string;
     jobType: RetentionJobType;
     status: RetentionRunStatus;
     triggeredBy: RetentionTriggeredBy;
     actorUserId?: number | null;
-    actorUid?: string | null;
-    ipAddress?: string | null;
     batchesProcessed: number;
     softDeletedCount: number;
     purgedCount: number;
     ephemeralCleanedCount: number;
-    ephemeralBreakdown: EphemeralCleanupBreakdown;
-    durationMs: number;
+    ephemeralBreakdown?: EphemeralCleanupBreakdown;
+    durationMs?: number;
+    recoveredByRunId?: string;
     errorSummary?: string;
   }
 ): Promise<void> {
-  // Registra exclusivamente metadados agregados, sem payload de simulação ou PII.
+  // Registra exclusivamente metadados operacionais agregados: sem actor_uid, ip_address,
+  // e-mail, parâmetros de simulação ou resultPayload.
   const changeDetails: Record<string, unknown> = {
     runId: params.runId,
     jobType: params.jobType,
@@ -230,23 +233,79 @@ async function insertRetentionAuditLog(
     softDeletedCount: params.softDeletedCount,
     purgedCount: params.purgedCount,
     ephemeralCleanedCount: params.ephemeralCleanedCount,
-    ephemeralBreakdown: params.ephemeralBreakdown,
-    durationMs: params.durationMs,
+    ...(params.ephemeralBreakdown ? { ephemeralBreakdown: params.ephemeralBreakdown } : {}),
+    ...(params.durationMs !== undefined ? { durationMs: params.durationMs } : {}),
+    ...(params.recoveredByRunId ? { recoveredByRunId: params.recoveredByRunId } : {}),
     ...(params.errorSummary ? { errorSummary: params.errorSummary } : {}),
   };
 
   await pool.query(
     `INSERT INTO audit_logs (
-       actor_user_id, actor_uid, operation, target_entity, target_id, change_details, ip_address
-     ) VALUES ($1, $2, 'RETENTION_JOB_RUN', 'simulations', $3, $4::jsonb, $5)`,
+       actor_user_id, operation, target_entity, target_id, change_details
+     ) VALUES ($1, $2, 'simulations', $3, $4::jsonb)`,
     [
       params.actorUserId ?? null,
-      params.actorUid ?? null,
+      params.operation ?? 'RETENTION_JOB_RUN',
       params.runId,
       JSON.stringify(changeDetails),
-      params.ipAddress ?? null,
     ]
   );
+}
+
+/**
+ * Recupera registros órfãos em status `'running'` (de processos encerrados abruptamente).
+ * Deve ser executada EXCLUSIVAMENTE após aquisição do advisory lock global, garantindo que
+ * nenhuma execução ativa seja afetada e que duas tentativas simultâneas não dupliquem auditoria.
+ * Preserva integralmente os contadores já confirmados em lotes anteriores.
+ */
+async function recoverInterruptedRetentionRuns(
+  pool: Pick<Pool, 'query'>,
+  recoveredByRunId: string
+): Promise<number> {
+  const recovered = await pool.query<{
+    id: string;
+    job_type: RetentionJobType;
+    triggered_by: RetentionTriggeredBy;
+    batches_processed: number;
+    soft_deleted_count: number;
+    purged_count: number;
+    ephemeral_cleaned_count: number;
+  }>(
+    `UPDATE retention_job_runs
+     SET status = 'failed',
+         finished_at = NOW(),
+         error_summary = COALESCE(NULLIF(btrim(error_summary), ''), $1)
+     WHERE status = 'running'
+       AND finished_at IS NULL
+     RETURNING
+       id, job_type, triggered_by,
+       batches_processed, soft_deleted_count, purged_count, ephemeral_cleaned_count`,
+    [INTERRUPTED_RUN_REASON]
+  );
+
+  for (const row of recovered.rows) {
+    await insertRetentionAuditLog(pool, {
+      operation: 'RETENTION_JOB_RECOVERED',
+      runId: row.id,
+      jobType: row.job_type,
+      status: 'failed',
+      triggeredBy: row.triggered_by,
+      actorUserId: null,
+      batchesProcessed: Number(row.batches_processed ?? 0),
+      softDeletedCount: Number(row.soft_deleted_count ?? 0),
+      purgedCount: Number(row.purged_count ?? 0),
+      ephemeralCleanedCount: Number(row.ephemeral_cleaned_count ?? 0),
+      recoveredByRunId,
+      errorSummary: INTERRUPTED_RUN_REASON,
+    }).catch((auditErr) => {
+      console.error(
+        '[retention-job] Failed to write recovery audit log:',
+        sanitizeErrorSummary(auditErr)
+      );
+    });
+  }
+
+  return recovered.rows.length;
 }
 
 /**
@@ -287,6 +346,9 @@ export async function runRetentionJob(
       };
       let lastCursorId: number | null = null;
       let hitLimitOrStop = false;
+
+      // Sob exclusão mútua global, recupera execuções anteriores interrompidas antes de iniciar a nova.
+      const recoveredInterruptedRuns = await recoverInterruptedRetentionRuns(pool, runId);
 
       await pool.query(
         `INSERT INTO retention_job_runs (
@@ -546,8 +608,6 @@ export async function runRetentionJob(
           status: finalStatus,
           triggeredBy: options.triggeredBy,
           actorUserId: options.actorUserId,
-          actorUid: options.actorUid,
-          ipAddress: options.ipAddress,
           batchesProcessed,
           softDeletedCount,
           purgedCount,
@@ -572,6 +632,7 @@ export async function runRetentionJob(
           ephemeralBreakdown,
           lastCursorId,
           durationMs,
+          recoveredInterruptedRuns,
         } satisfies RetentionJobExecutedResult;
       } catch (error) {
         const errorSummary = sanitizeErrorSummary(error);
@@ -596,8 +657,6 @@ export async function runRetentionJob(
           status: 'failed',
           triggeredBy: options.triggeredBy,
           actorUserId: options.actorUserId,
-          actorUid: options.actorUid,
-          ipAddress: options.ipAddress,
           batchesProcessed,
           softDeletedCount,
           purgedCount,
@@ -625,6 +684,7 @@ export async function runRetentionJob(
           ephemeralBreakdown,
           lastCursorId,
           durationMs,
+          recoveredInterruptedRuns,
           errorSummary,
         } satisfies RetentionJobExecutedResult;
       }

@@ -538,6 +538,7 @@ describe('Etapa 5.5.1-C (F-01) — Estado compartilhado via PostgreSQL', () => {
       instanceId: 'instance-a',
       poolFactory: () => fakeDb.asPool(),
       enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
     });
     const instanceB = new PgSimulationConcurrencyGuard({
       scope: 'simulations',
@@ -547,11 +548,14 @@ describe('Etapa 5.5.1-C (F-01) — Estado compartilhado via PostgreSQL', () => {
       instanceId: 'instance-b',
       poolFactory: () => fakeDb.asPool(),
       enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
     });
 
     const a1 = await instanceA.tryAcquire('user-1');
     expect(a1.ok).toBe(true);
     if (!a1.ok) return;
+    expect(a1.lease.health).toBe('healthy');
+    expect(a1.lease.isProtected).toBe(true);
 
     // Mesmo usuário em outra instância deve ser bloqueado.
     const b1SameUser = await instanceB.tryAcquire('user-1');
@@ -577,12 +581,17 @@ describe('Etapa 5.5.1-C (F-01) — Estado compartilhado via PostgreSQL', () => {
       maxPerUser: 1,
       poolFactory: () => fakeDb.asPool(),
       enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
     });
     expect((await restarted.getSnapshot()).activeGlobal).toBe(2);
 
     // Expiração do TTL permite retomada automática da vaga abandonada.
     fakeDb.advanceMs(95_000);
     expect(await instanceA.renewLease(a1.lease)).toBe(false);
+    expect(a1.lease.health).toBe('lost');
+    expect(a1.lease.lossReason).toBe('LEASE_EXPIRED_OR_REMOVED');
+    expect(a1.lease.isProtected).toBe(false);
+    expect(a1.lease.signal.aborted).toBe(true);
     const a3AfterExpiry = await instanceA.tryAcquire('user-3');
     expect(a3AfterExpiry.ok).toBe(true);
     if (a3AfterExpiry.ok) {
@@ -601,6 +610,7 @@ describe('Etapa 5.5.1-C (F-01) — Estado compartilhado via PostgreSQL', () => {
       heartbeatIntervalMs: 2_000,
       poolFactory: () => fakeDb.asPool(),
       enableHeartbeat: true,
+      nowFn: () => fakeDb.nowMs,
     });
     const renewSpy = vi.spyOn(guard, 'renewLease');
 
@@ -610,10 +620,231 @@ describe('Etapa 5.5.1-C (F-01) — Estado compartilhado via PostgreSQL', () => {
 
     await vi.advanceTimersByTimeAsync(2_100);
     expect(renewSpy).toHaveBeenCalledTimes(1);
+    expect(acquired.lease.health).toBe('healthy');
+    expect(acquired.lease.isProtected).toBe(true);
+    expect(acquired.lease.consecutiveHeartbeatFailures).toBe(0);
 
     await guard.release('user-hb', acquired.lease);
+    expect(acquired.lease.isReleased).toBe(true);
+    expect(acquired.lease.health).toBe('released');
     await vi.advanceTimersByTimeAsync(6_000);
     expect(renewSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('diferencia falha transitória de perda confirmada, recupera após falha e esgota retentativas com cancelamento', async () => {
+    vi.useFakeTimers();
+    const fakeDb = new FakeSharedPostgres();
+    const guard = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 6,
+      maxPerUser: 2,
+      leaseTtlMs: 20_000,
+      heartbeatIntervalMs: 2_000,
+      maxConsecutiveHeartbeatFailures: 2,
+      renewalSafetyMarginMs: 3_000,
+      poolFactory: () => fakeDb.asPool(),
+      enableHeartbeat: true,
+      nowFn: () => fakeDb.nowMs,
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const acquired = await guard.tryAcquire('user-transient');
+    expect(acquired.ok).toBe(true);
+    if (!acquired.ok) return;
+    const lostEvents: string[] = [];
+    acquired.lease.onLost((reason) => lostEvents.push(reason));
+
+    // 1) Falha transitória única -> estado 'degraded', não protegido, sem abortar prematuramente.
+    fakeDb.failNext = true;
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(acquired.lease.health).toBe('degraded');
+    expect(acquired.lease.isProtected).toBe(false);
+    expect(acquired.lease.isLost).toBe(false);
+    expect(acquired.lease.consecutiveHeartbeatFailures).toBe(1);
+    expect(acquired.lease.lastHeartbeatError).toContain('Simulated PostgreSQL');
+    expect(acquired.lease.signal.aborted).toBe(false);
+
+    // 2) Recuperação após falha transitória -> volta a 'healthy' e zera contador.
+    fakeDb.failNext = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(acquired.lease.health).toBe('healthy');
+    expect(acquired.lease.isProtected).toBe(true);
+    expect(acquired.lease.consecutiveHeartbeatFailures).toBe(0);
+    expect(acquired.lease.lastHeartbeatError).toBeNull();
+    expect(acquired.lease.signal.aborted).toBe(false);
+
+    // 3) Duas falhas transitórias consecutivas atingem o limite -> 'lost' + AbortSignal.
+    fakeDb.failNext = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(acquired.lease.health).toBe('degraded');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(acquired.lease.health).toBe('lost');
+    expect(acquired.lease.lossReason).toBe('HEARTBEAT_CONNECTION_EXHAUSTED');
+    expect(acquired.lease.isLost).toBe(true);
+    expect(acquired.lease.isProtected).toBe(false);
+    expect(acquired.lease.signal.aborted).toBe(true);
+    expect(lostEvents).toEqual(['HEARTBEAT_CONNECTION_EXHAUSTED']);
+    expect(() => acquired.lease.assertHealthy()).toThrow(/Limite de 2 falhas/);
+
+    // 4) Falha próxima ao vencimento do TTL cancela imediatamente mesmo na 1ª falha.
+    fakeDb.failNext = false;
+    const nearExpiry = await guard.tryAcquire('user-margin');
+    expect(nearExpiry.ok).toBe(true);
+    if (!nearExpiry.ok) return;
+    fakeDb.advanceMs(18_000); // restam 2s < safetyMarginMs (3s)
+    fakeDb.failNext = true;
+    await expect(guard.renewLease(nearExpiry.lease)).rejects.toBeInstanceOf(ConcurrencyStorageError);
+    expect(nearExpiry.lease.health).toBe('lost');
+    expect(nearExpiry.lease.lossReason).toBe('LEASE_TTL_ELAPSED_WITHOUT_RENEWAL');
+    expect(nearExpiry.lease.signal.aborted).toBe(true);
+
+    // 5) Liberação idempotente após cancelamento não lança erro.
+    fakeDb.failNext = false;
+    await guard.release('user-transient', acquired.lease);
+    await guard.release('user-transient', acquired.lease);
+    expect(acquired.lease.isReleased).toBe(true);
+    expect(acquired.lease.health).toBe('lost');
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it('detecta remoção externa do lease, aborta chamada HTTP matemática em voo e libera de forma idempotente sem afetar outra execução', async () => {
+    const fakeDb = new FakeSharedPostgres();
+    const guard = new PgSimulationConcurrencyGuard({
+      scope: 'python_math',
+      maxGlobal: 4,
+      maxPerUser: 1,
+      leaseTtlMs: 30_000,
+      heartbeatIntervalMs: 1_000,
+      poolFactory: () => fakeDb.asPool(),
+      enableHeartbeat: false,
+      nowFn: () => fakeDb.nowMs,
+    });
+
+    // Outro usuário ocupa outra vaga; jamais pode ser liberada pelo release da alice.
+    const other = await guard.tryAcquire('uid-bob');
+    expect(other.ok).toBe(true);
+
+    const prevUrl = process.env.MATH_ENGINE_URL;
+    const prevToken = process.env.MATH_ENGINE_INTERNAL_TOKEN;
+    let markPythonRequestArrived!: () => void;
+    const pythonRequestArrived = new Promise<void>((resolve) => {
+      markPythonRequestArrived = resolve;
+    });
+    const slowPythonServer = http.createServer((_req, res) => {
+      markPythonRequestArrived();
+      // Mantém a conexão aberta para simular operação matemática longa.
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      const timer = setTimeout(() => {
+        res.end(JSON.stringify({ ok: true }));
+      }, 5_000);
+      _req.on('close', () => clearTimeout(timer));
+    });
+    await new Promise<void>((resolve) => slowPythonServer.listen(0, '127.0.0.1', resolve));
+    const slowAddr = slowPythonServer.address();
+    if (!slowAddr || typeof slowAddr === 'string') throw new Error('slow server error');
+    process.env.MATH_ENGINE_URL = `http://127.0.0.1:${slowAddr.port}`;
+    process.env.MATH_ENGINE_INTERNAL_TOKEN = 'test-internal-service-token-1234567890-abcdef';
+
+    vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-alice',
+      email: 'alice@example.com',
+    } as never);
+    vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-alice',
+      name: 'Alice',
+      email: 'alice@example.com',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const acquiredLeases: Array<import('../../server/modules/shared-state/pg-concurrency-guard.ts').ConcurrencyLeaseHandle> = [];
+    const wrappedGuard = {
+      async tryAcquire(uid: string) {
+        const res = await guard.tryAcquire(uid);
+        if (res.ok) acquiredLeases.push(res.lease);
+        return res;
+      },
+      release: (uid: string, lease?: import('../../server/modules/shared-state/pg-concurrency-guard.ts').ConcurrencyLeaseHandle) =>
+        guard.release(uid, lease),
+      getSnapshot: () => guard.getSnapshot(),
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/math',
+      createMathRouter(
+        {
+          findLotteryById: async () => null,
+          findLotteryByCode: async () => null,
+          findRuleVersionsByLotteryId: async () => [],
+          findTariffVersionsByLotteryId: async () => [],
+        },
+        { concurrencyGuard: wrappedGuard }
+      )
+    );
+    const srv = await startTestServer(app);
+    try {
+      const fetchPromise = fetch(`${srv.baseUrl}/api/math/python/theoretical`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer valid-token',
+        },
+        body: JSON.stringify({
+          mode: 'free',
+          universeSize: 60,
+          drawnCount: 6,
+          chosenCount: 6,
+        }),
+      });
+
+      // Aguarda deterministicamente a requisição HTTP atingir o motor Python simulado (em voo).
+      await Promise.race([
+        pythonRequestArrived,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Requisição não chegou ao servidor Python simulado a tempo.')), 2_000)
+        ),
+      ]);
+      expect(acquiredLeases.length).toBe(1);
+      const aliceLease = acquiredLeases[0];
+      expect(aliceLease.isReleased).toBe(false);
+
+      // Remove externamente o lease da alice no banco.
+      fakeDb.leases.delete(aliceLease.leaseId);
+      const renewed = await guard.renewLease(aliceLease);
+      expect(renewed).toBe(false);
+      expect(aliceLease.health).toBe('lost');
+      expect(aliceLease.lossReason).toBe('LEASE_EXPIRED_OR_REMOVED');
+      expect(aliceLease.signal.aborted).toBe(true);
+
+      const res = await fetchPromise;
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { error: string; reason: string };
+      expect(body.error).toBe('CONCURRENCY_LEASE_LOST');
+      expect(body.reason).toBe('LEASE_EXPIRED_OR_REMOVED');
+
+      // Liberação repetida após cancelamento é idempotente e preserva o lease do bob.
+      await guard.release('uid-alice', aliceLease);
+      await guard.release('uid-alice', aliceLease);
+      expect(aliceLease.isReleased).toBe(true);
+      expect((await guard.getSnapshot()).activeGlobal).toBe(1);
+      if (other.ok) {
+        expect(fakeDb.leases.has(other.lease.leaseId)).toBe(true);
+        await guard.release('uid-bob', other.lease);
+      }
+      expect((await guard.getSnapshot()).activeGlobal).toBe(0);
+    } finally {
+      await srv.close();
+      await new Promise<void>((resolve) => slowPythonServer.close(() => resolve()));
+      if (prevUrl === undefined) delete process.env.MATH_ENGINE_URL;
+      else process.env.MATH_ENGINE_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.MATH_ENGINE_INTERNAL_TOKEN;
+      else process.env.MATH_ENGINE_INTERNAL_TOKEN = prevToken;
+    }
   });
 
   it('falha explicitamente com 503 (nunca bypass) quando PostgreSQL de concorrência está indisponível', async () => {

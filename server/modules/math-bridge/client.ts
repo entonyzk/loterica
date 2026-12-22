@@ -4,6 +4,10 @@ import {
   isPythonServiceAuthRejection,
   resolvePythonServiceToken,
 } from './service-auth.ts';
+import {
+  ConcurrencyLeaseLostError,
+  createLinkedAbortSignal,
+} from '../shared-state/pg-concurrency-guard.ts';
 
 /**
  * Cliente de integração com o Motor Matemático em Python (FastAPI / NumPy / SciPy / Pandas)
@@ -603,11 +607,13 @@ export async function requestPythonTheoreticalProbability(params: {
   universeSize: number;
   drawnCount: number;
   chosenCount: number;
+  signal?: AbortSignal;
 }) {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
   const authHeaders = buildPythonServiceAuthHeaders();
+  const linked = createLinkedAbortSignal(timeoutMs, params.signal);
 
   let response: Response;
   try {
@@ -624,9 +630,20 @@ export async function requestPythonTheoreticalProbability(params: {
         drawn_count: params.drawnCount,
         chosen_count: params.chosenCount,
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: linked.signal,
     });
   } catch (error) {
+    if (linked.wasExternalAbort()) {
+      const reason = params.signal?.reason;
+      if (reason instanceof ConcurrencyLeaseLostError) {
+        throw reason;
+      }
+      throw new ConcurrencyLeaseLostError(
+        'LEASE_EXPIRED_OR_REMOVED',
+        'Operação matemática cancelada após perda do lease de concorrência.',
+        { cause: error }
+      );
+    }
     const isTimeout =
       error instanceof Error &&
       (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -639,6 +656,8 @@ export async function requestPythonTheoreticalProbability(params: {
         : 'Motor matemático Python indisponível. Resultados não foram simulados localmente.',
       { cause: error }
     );
+  } finally {
+    linked.cleanup();
   }
 
   if (response.status === 422) {
@@ -1023,11 +1042,13 @@ export async function requestPythonSpecializedProbability(params: {
   priceSource: string | null;
   simpleGamesCount?: number;
   simpleBets?: number[][];
+  signal?: AbortSignal;
 }) {
   validateCombinatorialParams(params.universeSize, params.drawnCount, params.chosenCount);
   const baseUrl = resolvePythonBaseUrl();
   const timeoutMs = getMathEngineTimeoutMs();
   const authHeaders = buildPythonServiceAuthHeaders();
+  const linked = createLinkedAbortSignal(timeoutMs, params.signal);
 
   let response: Response;
   try {
@@ -1060,9 +1081,20 @@ export async function requestPythonSpecializedProbability(params: {
           : {}),
         ...(params.simpleBets !== undefined ? { simple_bets: params.simpleBets } : {}),
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: linked.signal,
     });
   } catch (error) {
+    if (linked.wasExternalAbort()) {
+      const reason = params.signal?.reason;
+      if (reason instanceof ConcurrencyLeaseLostError) {
+        throw reason;
+      }
+      throw new ConcurrencyLeaseLostError(
+        'LEASE_EXPIRED_OR_REMOVED',
+        'Operação matemática especializada cancelada após perda do lease de concorrência.',
+        { cause: error }
+      );
+    }
     const isTimeout =
       error instanceof Error &&
       (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -1075,6 +1107,8 @@ export async function requestPythonSpecializedProbability(params: {
         : 'Motor matemático Python indisponível no momento.',
       { cause: error }
     );
+  } finally {
+    linked.cleanup();
   }
 
   if (isPythonServiceAuthRejection(response.status)) {

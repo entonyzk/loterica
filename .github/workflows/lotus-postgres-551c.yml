@@ -155,23 +155,28 @@ jobs:
 
           PGPASSWORD="$TEST_SQL_PASS" psql -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U lotus_test_runner -d lotus_ai_test <<'SQL' 2>&1 | tee -a "$ARTIFACT_DIR/db-setup.log"
-          SELECT current_database(), current_user, usesuper, usecreatedb, usebypassrls
-          FROM pg_user
-          WHERE usename = current_user;
+          SELECT current_database(), current_user, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls
+          FROM pg_roles
+          WHERE rolname = current_user;
 
           DO $$
           DECLARE
             v_super BOOLEAN;
             v_createdb BOOLEAN;
             v_createrole BOOLEAN;
+            v_bypassrls BOOLEAN;
           BEGIN
-            SELECT rolsuper, rolcreatedb, rolcreaterole
-            INTO v_super, v_createdb, v_createrole
+            SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls
+            INTO v_super, v_createdb, v_createrole, v_bypassrls
             FROM pg_roles
             WHERE rolname = current_user;
 
-            IF v_super OR v_createdb OR v_createrole THEN
-              RAISE EXCEPTION 'Privilégios elevados indevidos em lotus_test_runner (super=%, createdb=%, createrole=%).', v_super, v_createdb, v_createrole;
+            IF NOT FOUND
+               OR v_super IS DISTINCT FROM FALSE
+               OR v_createdb IS DISTINCT FROM FALSE
+               OR v_createrole IS DISTINCT FROM FALSE
+               OR v_bypassrls IS DISTINCT FROM FALSE THEN
+              RAISE EXCEPTION 'Privilégios elevados indevidos em lotus_test_runner (rolsuper=%, rolcreatedb=%, rolcreaterole=%, rolbypassrls=%).', v_super, v_createdb, v_createrole, v_bypassrls;
             END IF;
           END $$;
           SQL

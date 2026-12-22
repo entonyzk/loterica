@@ -278,6 +278,7 @@ jobs:
           SQL
 
       - name: Executar migration 0004 via runner oficial (A → B → C)
+        id: mig_0004
         shell: bash
         run: |
           set -euo pipefail
@@ -300,6 +301,7 @@ jobs:
           '
 
       - name: Executar migration 0005 (1ª execução)
+        id: mig_0005_run1
         shell: bash
         run: |
           set -euo pipefail
@@ -311,6 +313,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/migration-0005-run1.log"
 
       - name: Executar migration 0005 (2ª execução — idempotência)
+        id: mig_0005_run2
         shell: bash
         run: |
           set -euo pipefail
@@ -322,6 +325,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/migration-0005-run2.log"
 
       - name: Auditoria estrutural fail-closed da migration 0005
+        id: audit_0005
         shell: bash
         run: |
           set -euo pipefail
@@ -633,6 +637,16 @@ jobs:
         shell: bash
         env:
           JOB_STATUS: ${{ job.status }}
+          MIG_0004_OUTCOME: ${{ steps.mig_0004.outcome }}
+          MIG_0005_RUN1_OUTCOME: ${{ steps.mig_0005_run1.outcome }}
+          MIG_0005_RUN2_OUTCOME: ${{ steps.mig_0005_run2.outcome }}
+          AUDIT_0005_OUTCOME: ${{ steps.audit_0005.outcome }}
+          PG_551C_OUTCOME: ${{ steps.pg_551c.outcome }}
+          PG_0003_OUTCOME: ${{ steps.pg_0003.outcome }}
+          PG_0004_OUTCOME: ${{ steps.pg_0004.outcome }}
+          UNIT_TESTS_OUTCOME: ${{ steps.unit_tests.outcome }}
+          LINT_TYPECHECK_OUTCOME: ${{ steps.lint_typecheck.outcome }}
+          BUILD_PWA_OUTCOME: ${{ steps.build_pwa.outcome }}
         run: |
           set -euo pipefail
           mkdir -p "$ARTIFACT_DIR"
@@ -642,69 +656,179 @@ jobs:
             const path = require("node:path");
             const dir = process.env.ARTIFACT_DIR;
 
+            function fileExists(name) {
+              return fs.existsSync(path.join(dir, name));
+            }
+
             function readIfExists(name) {
               const p = path.join(dir, name);
               return fs.existsSync(p) ? fs.readFileSync(p, "utf8").trim() : "NÃO EXECUTADO";
             }
 
-            function summarizeVitest(name) {
-              const p = path.join(dir, name);
-              if (!fs.existsSync(p)) return { status: "NÃO EXECUTADO", total: 0, passed: 0, failed: 0, skipped: 0, files: 0 };
-              const r = JSON.parse(fs.readFileSync(p, "utf8"));
-              return {
-                status: r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTotalTests > 0 ? "PASS" : "ATENÇÃO/FALHA",
-                total: r.numTotalTests,
-                passed: r.numPassedTests,
-                failed: r.numFailedTests,
-                skipped: r.numPendingTests,
-                files: r.numTotalTestSuites ?? (Array.isArray(r.testResults) ? r.testResults.length : 0),
-              };
+            function checkMigration0004(outcome) {
+              if (outcome !== "success" || !fileExists("migration-0004.log")) {
+                return { ok: false, label: `FALHA/NÃO CONCLUÍDA (outcome=${outcome || "desconhecido"})` };
+              }
+              try {
+                const parsed = JSON.parse(readIfExists("migration-0004.log"));
+                const stagesOk =
+                  parsed &&
+                  parsed.lastCompletedStage === "C" &&
+                  Array.isArray(parsed.completedStages) &&
+                  JSON.stringify(parsed.completedStages) === JSON.stringify(["A", "B", "C"]);
+                return stagesOk
+                  ? { ok: true, label: "APROVADA (A → B → C confirmadas no JSON; `migration-0004.log`)" }
+                  : { ok: false, label: "BLOQUEADA (JSON não confirma conclusão A → B → C)" };
+              } catch {
+                return { ok: false, label: "BLOQUEADA (JSON inválido em `migration-0004.log`)" };
+              }
             }
 
-            const s551c = summarizeVitest("test-etapa-551c-postgres.json");
-            const s0003 = summarizeVitest("test-migration-0003.json");
-            const s0004 = summarizeVitest("test-migration-0004.json");
-            const sUnit = summarizeVitest("test-unit.json");
-            const jobStatus = process.env.JOB_STATUS;
-            const verdict = jobStatus === "success" && s551c.passed === 6 && s551c.failed === 0 && s551c.skipped === 0
-              ? "APROVADO"
-              : "BLOQUEADO";
+            function checkSqlStep(outcome, logName, forbidPatterns = []) {
+              if (outcome !== "success" || !fileExists(logName)) {
+                return { ok: false, label: `FALHA/NÃO CONCLUÍDA (outcome=${outcome || "desconhecido"})` };
+              }
+              const content = readIfExists(logName);
+              const hasError = forbidPatterns.some((re) => re.test(content));
+              if (hasError) {
+                return { ok: false, label: `BLOQUEADA (erro/exceção detectada em \`${logName}\`)` };
+              }
+              return { ok: true, label: `APROVADA (outcome=success; \`${logName}\`)` };
+            }
+
+            function summarizeVitest(name, outcome, requireZeroSkipped) {
+              const p = path.join(dir, name);
+              if (!fs.existsSync(p)) {
+                return {
+                  exists: false,
+                  parseOk: false,
+                  ok: false,
+                  status: "NÃO EXECUTADO",
+                  total: 0,
+                  passed: 0,
+                  failed: 0,
+                  skipped: 0,
+                  files: 0,
+                };
+              }
+              try {
+                const r = JSON.parse(fs.readFileSync(p, "utf8"));
+                const total = Number(r.numTotalTests ?? 0);
+                const passed = Number(r.numPassedTests ?? 0);
+                const failed = Number(r.numFailedTests ?? 0);
+                const pending = Number(r.numPendingTests ?? 0);
+                const todo = Number(r.numTodoTests ?? 0);
+                const skipped = pending + todo;
+                const files = Number(r.numTotalTestSuites ?? (Array.isArray(r.testResults) ? r.testResults.length : 0));
+
+                const ok =
+                  outcome === "success" &&
+                  total > 0 &&
+                  failed === 0 &&
+                  (!requireZeroSkipped || (skipped === 0 && passed === total));
+
+                return {
+                  exists: true,
+                  parseOk: true,
+                  ok,
+                  status: ok
+                    ? "PASS"
+                    : skipped > 0 && failed === 0
+                      ? "BLOQUEADO (TESTES IGNORADOS)"
+                      : "FALHA",
+                  total,
+                  passed,
+                  failed,
+                  skipped,
+                  files,
+                };
+              } catch {
+                return {
+                  exists: true,
+                  parseOk: false,
+                  ok: false,
+                  status: "JSON INVÁLIDO",
+                  total: 0,
+                  passed: 0,
+                  failed: 0,
+                  skipped: 0,
+                  files: 0,
+                };
+              }
+            }
+
+            const jobStatus = process.env.JOB_STATUS || "unknown";
+            const mig0004 = checkMigration0004(process.env.MIG_0004_OUTCOME);
+            const mig0005Run1 = checkSqlStep(process.env.MIG_0005_RUN1_OUTCOME, "migration-0005-run1.log", [/^ERROR:/m, /^FATAL:/m]);
+            const mig0005Run2 = checkSqlStep(process.env.MIG_0005_RUN2_OUTCOME, "migration-0005-run2.log", [/^ERROR:/m, /^FATAL:/m]);
+            const audit0005 = checkSqlStep(process.env.AUDIT_0005_OUTCOME, "audit-0005.log", [/^ERROR:/m, /^FATAL:/m, /DIVERGÊNCIA ESTRUTURAL/]);
+
+            const s551c = summarizeVitest("test-etapa-551c-postgres.json", process.env.PG_551C_OUTCOME, true);
+            const s0003 = summarizeVitest("test-migration-0003.json", process.env.PG_0003_OUTCOME, true);
+            const s0004 = summarizeVitest("test-migration-0004.json", process.env.PG_0004_OUTCOME, true);
+            const sUnit = summarizeVitest("test-unit.json", process.env.UNIT_TESTS_OUTCOME, false);
+
+            const s551cExact6 = s551c.ok && s551c.total === 6 && s551c.passed === 6 && s551c.failed === 0 && s551c.skipped === 0;
+            const lintOk = process.env.LINT_TYPECHECK_OUTCOME === "success" && fileExists("lint-typecheck.log");
+            const buildOk = process.env.BUILD_PWA_OUTCOME === "success" && fileExists("build-pwa.log") && fs.existsSync("dist/sw.js");
+
+            const criteria = [
+              { label: "1. Job finalizado com sucesso", ok: jobStatus === "success" },
+              { label: "2. Migration 0004 concluída (A → B → C)", ok: mig0004.ok },
+              { label: "3. Duas execuções da migration 0005 aprovadas", ok: mig0005Run1.ok && mig0005Run2.ok },
+              { label: "4. Auditoria estrutural SQL concluída sem exceção", ok: audit0005.ok },
+              { label: "5. etapa-551c-postgres.test.ts (6/6, 0 falhas, 0 ignorados)", ok: s551cExact6 },
+              { label: "6. migration-0003-db.test.ts (JSON válido, 0 falhas, 0 ignorados)", ok: s0003.ok },
+              { label: "7. migration-0004-db.test.ts (JSON válido, 0 falhas, 0 ignorados)", ok: s0004.ok },
+              { label: "8. Testes unitários executados sem falhas", ok: sUnit.ok },
+              { label: "9. Lint/typecheck e build/PWA aprovados", ok: lintOk && buildOk },
+            ];
+
+            const blockingReasons = criteria.filter((c) => !c.ok).map((c) => c.label);
+            const verdict = blockingReasons.length === 0 ? "APROVADO" : "BLOQUEADO";
 
             const lines = [
               "# Relatório de Homologação — Etapa 5.5.1-C (PostgreSQL 15)",
               "",
               `- **Veredito:** **${verdict}** (job status: \`${jobStatus}\`)`,
+              ...(blockingReasons.length > 0
+                ? [`- **Motivos de bloqueio:** ${blockingReasons.join("; ")}`]
+                : []),
+              "",
+              "## Checklist de Aprovação",
+              ...criteria.map((c) => `- [${c.ok ? "x" : " "}] ${c.label} — ${c.ok ? "OK" : "BLOQUEADO"}`),
               "",
               "## Versões e Commit",
               "```text",
               readIfExists("versions.txt"),
               "```",
               "",
-              "## Migrations",
-              `- **Migration 0004 (A → B → C):** ${fs.existsSync(path.join(dir, "migration-0004.log")) ? "log salvo em `migration-0004.log`" : "NÃO EXECUTADA"}`,
-              `- **Migration 0005 (1ª execução):** ${fs.existsSync(path.join(dir, "migration-0005-run1.log")) ? "log salvo em `migration-0005-run1.log`" : "NÃO EXECUTADA"}`,
-              `- **Migration 0005 (2ª execução — idempotência):** ${fs.existsSync(path.join(dir, "migration-0005-run2.log")) ? "log salvo em `migration-0005-run2.log`" : "NÃO EXECUTADA"}`,
-              `- **Auditoria estrutural:** ${fs.existsSync(path.join(dir, "audit-0005.log")) ? "log salvo em `audit-0005.log`" : "NÃO EXECUTADA"}`,
+              "## Migrations e Auditoria",
+              `- **Migration 0004 (A → B → C):** ${mig0004.label}`,
+              `- **Migration 0005 (1ª execução):** ${mig0005Run1.label}`,
+              `- **Migration 0005 (2ª execução — idempotência):** ${mig0005Run2.label}`,
+              `- **Auditoria estrutural:** ${audit0005.label}`,
               "",
               "## Resultados das Suítes",
               "| Suíte | Total | Aprovados | Falhas | Ignorados | Status |",
               "|---|---:|---:|---:|---:|---|",
-              `| etapa-551c-postgres.test.ts | ${s551c.total} | ${s551c.passed} | ${s551c.failed} | ${s551c.skipped} | ${s551c.status} |`,
+              `| etapa-551c-postgres.test.ts | ${s551c.total} | ${s551c.passed} | ${s551c.failed} | ${s551c.skipped} | ${s551cExact6 ? "PASS" : s551c.status} |`,
               `| migration-0003-db.test.ts | ${s0003.total} | ${s0003.passed} | ${s0003.failed} | ${s0003.skipped} | ${s0003.status} |`,
               `| migration-0004-db.test.ts | ${s0004.total} | ${s0004.passed} | ${s0004.failed} | ${s0004.skipped} | ${s0004.status} |`,
               `| tests/unit (${sUnit.files} suítes) | ${sUnit.total} | ${sUnit.passed} | ${sUnit.failed} | ${sUnit.skipped} | ${sUnit.status} |`,
               "",
               "## Checks de Qualidade e Build",
-              `- **Lint / Typecheck (\`tsc --noEmit\`):** ${fs.existsSync(path.join(dir, "lint-typecheck.log")) ? "executado (`lint-typecheck.log`)" : "NÃO EXECUTADO"}`,
-              `- **Build / PWA (\`vite build\` + \`dist/sw.js\`):** ${fs.existsSync(path.join(dir, "build-pwa.log")) ? "executado (`build-pwa.log`)" : "NÃO EXECUTADO"}`,
+              `- **Lint / Typecheck (\`tsc --noEmit\`):** ${lintOk ? "APROVADO (`lint-typecheck.log`)" : `BLOQUEADO (outcome=${process.env.LINT_TYPECHECK_OUTCOME || "desconhecido"})`}`,
+              `- **Build / PWA (\`vite build\` + \`dist/sw.js\`):** ${buildOk ? "APROVADO (`build-pwa.log`)" : `BLOQUEADO (outcome=${process.env.BUILD_PWA_OUTCOME || "desconhecido"})`}`,
               "",
               "## Observações de Segurança e Limitações",
               "- Nenhuma variável `SQL_*` ou credencial de produção/desenvolvimento utilizada.",
               "- `DB_TEST_GUARD` mantido integralmente; usuário `lotus_test_runner` sem `SUPERUSER`, `CREATEDB` ou `CREATEROLE`.",
-              "- O container de serviço `postgres:15` usa `POSTGRES_HOST_AUTH_METHOD=trust` apenas no loopback efêmero (`127.0.0.1:5432`) do runner descartável; portanto este workflow não testa rejeição SCRAM de senha pelo servidor PostgreSQL.",
+              "- O container de serviço `postgres:15` usa `POSTGRES_HOST_AUTH_METHOD=trust` apenas no loopback efêmero (`127.0.0.1:5432`) do runner descartável; este workflow valida a persistência PostgreSQL, mas **não comprova autenticação SCRAM por senha no servidor**.",
             ];
 
             fs.writeFileSync(path.join(dir, "summary.md"), lines.join("\n") + "\n", "utf8");
+            fs.writeFileSync(path.join(dir, "verdict.txt"), verdict + "\n", "utf8");
           '
 
           # Redação defensiva extra antes do upload de artefatos
@@ -726,6 +850,11 @@ jobs:
           fi
 
           cat "$ARTIFACT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$(tr -d '[:space:]' < "$ARTIFACT_DIR/verdict.txt")" != "APROVADO" ]; then
+            echo "ERRO: veredito final BLOQUEADO — consulte summary.md e os artefatos publicados." >&2
+            exit 1
+          fi
 
       - name: Publicar logs e relatório como artefato
         if: always()

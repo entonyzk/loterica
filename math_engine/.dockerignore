@@ -1,0 +1,48 @@
+# Ambientes virtuais e caches Python
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Testes e artefatos de desenvolvimento
+tests/
+
+# Segredos e variáveis locais (nunca copiar para a imagem)
+.env
+.env.*
+*.pem
+*.key
+*.json.secret
+credentials*.json
+service-account*.json
+
+# Documentação e arquivos auxiliares desnecessários no runtime
+README.md
+requirements.txt
+requirements-dev.txt
+*.md
+
+# Controle de versão e metadados Docker/SO
+.git/
+.gitignore
+.github/
+Dockerfile
+.dockerignore
+.DS_Store
+Thumbs.db
+
+# Temporários e logs
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+*.zip

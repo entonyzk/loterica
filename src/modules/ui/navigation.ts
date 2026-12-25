@@ -6,6 +6,7 @@ export const SECTION_PATHS: Record<NavSectionId, string> = {
   estatisticas: '/estatisticas',
   laboratorio: '/laboratorio',
   combinacoes: '/combinacoes',
+  'mega-virada': '/mega-da-virada',
   simulador: '/simulador',
   'historico-simulacoes': '/historico-simulacoes',
   gerador: '/gerador',

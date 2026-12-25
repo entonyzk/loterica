@@ -9,6 +9,7 @@ from .combinations import (
     analyze_subset_coverage,
     compare_strategies,
     generate_controlled_bets,
+    generate_mega_virada_bundle,
 )
 from .core.axioms import (
     DISTRIBUTION_SUM_TOLERANCE,
@@ -22,6 +23,7 @@ from .core.contracts import (
     CombinationsCoverageRequest,
     CombinationsGenerateRequest,
     HitProbabilityDetail,
+    MegaViradaGenerateRequest,
     MonteCarloCompareRequest,
     MonteCarloCompareResponse,
     MonteCarloSimulateRequest,
@@ -400,6 +402,19 @@ def combinations_compare_endpoint(payload: CombinationsCompareRequest):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except NotImplementedError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/v1/combinations/mega-virada")
+def mega_virada_generate_endpoint(payload: MegaViradaGenerateRequest):
+    try:
+        return generate_mega_virada_bundle(
+            seed=payload.seed,
+            simple_bet_price_cents=payload.simple_bet_price_cents,
+            price_updated_at=payload.price_updated_at,
+            price_source=payload.price_source,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

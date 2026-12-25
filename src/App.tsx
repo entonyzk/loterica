@@ -4,6 +4,7 @@ import {
   Archive,
   BarChart3,
   Cpu,
+  Dices,
   Grid,
   History,
   Home,
@@ -39,6 +40,9 @@ const CombinationsLabView = React.lazy(() =>
 );
 const HistoryView = React.lazy(() =>
   import('./modules/contests/HistoryView').then((m) => ({ default: m.HistoryView }))
+);
+const MegaViradaView = React.lazy(() =>
+  import('./modules/mega-virada/MegaViradaView').then((m) => ({ default: m.MegaViradaView }))
 );
 const SimulationHistoryView = React.lazy(() =>
   import('./modules/simulations/SimulationHistoryView').then((m) => ({
@@ -78,6 +82,7 @@ const MENU_GROUPS: MenuGroup[] = [
       { id: 'laboratorio', label: 'Laboratório matemático', icon: Cpu },
       { id: 'estatisticas', label: 'Estatísticas', icon: BarChart3 },
       { id: 'combinacoes', label: 'Laboratório de Combinações', icon: Sigma },
+      { id: 'mega-virada', label: 'Mega da Virada 2026', icon: Dices },
       { id: 'simulador', label: 'Simulador', icon: Activity },
     ],
   },
@@ -103,13 +108,20 @@ const MENU_GROUPS: MenuGroup[] = [
 
 const MAIN_MENU: MenuItem[] = MENU_GROUPS.flatMap((group) => group.items);
 
-const LAB_SECTIONS: NavSectionId[] = ['laboratorio', 'estatisticas', 'combinacoes', 'simulador'];
+const LAB_SECTIONS: NavSectionId[] = [
+  'laboratorio',
+  'estatisticas',
+  'combinacoes',
+  'mega-virada',
+  'simulador',
+];
 const HISTORY_SECTIONS: NavSectionId[] = ['historico', 'historico-simulacoes'];
 
 const MOBILE_LAB_SUBNAV: Array<{ id: NavSectionId; label: string }> = [
   { id: 'laboratorio', label: 'Matemático' },
   { id: 'estatisticas', label: 'Estatísticas' },
   { id: 'combinacoes', label: 'Combinações' },
+  { id: 'mega-virada', label: 'Mega Virada' },
   { id: 'simulador', label: 'Simulador (MC/Cenários)' },
 ];
 
@@ -445,6 +457,7 @@ const LotusShell: React.FC = () => {
                 {activeSection === 'loterias' && <LotteriesView />}
                 {activeSection === 'laboratorio' && <MathLabView />}
                 {activeSection === 'combinacoes' && <CombinationsLabView />}
+                {activeSection === 'mega-virada' && <MegaViradaView />}
                 {activeSection === 'historico' && <HistoryView />}
                 {activeSection === 'conta' && <AccountView />}
                 {activeSection === 'admin' && <AdminView />}

@@ -365,6 +365,176 @@ export type PythonCoverageResponse = z.infer<typeof pythonCoverageResponseSchema
 export type PythonGenerateResponse = z.infer<typeof pythonGenerateResponseSchema>;
 export type PythonCompareResponse = z.infer<typeof pythonCompareResponseSchema>;
 
+export const megaViradaProbabilityEntrySchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  tier_hits: z.number().int().nullable(),
+  raw_numerator: integerStringSchema,
+  raw_denominator: integerStringSchema,
+  exact_numerator: integerStringSchema,
+  exact_denominator: integerStringSchema,
+  reduced_fraction: z.string(),
+  probability: z.number().finite().min(0).max(1),
+  percentage: z.string(),
+  scientific_notation: z.string(),
+  odds_one_in: integerStringSchema.nullable(),
+  odds_one_in_decimal: z.string().nullable(),
+  single_bet_raw_numerator: integerStringSchema,
+  naive_sum_numerator: integerStringSchema,
+  overlap_adjustment: signedIntegerStringSchema,
+  is_exact: z.literal(true),
+  method: z.literal('exact_venn_atom_dp'),
+  definition: z.string(),
+});
+
+export const pythonMegaViradaResponseSchema = z.object({
+  module: z.literal('mega_virada_generator'),
+  lottery_code: z.literal('mega-sena'),
+  configuration: z.object({
+    universe_size: z.literal(60),
+    universe_min: z.literal(1),
+    universe_max: z.literal(60),
+    drawn_count: z.literal(6),
+    chosen_count: z.literal(6),
+    games_count: z.literal(5),
+    total_positions: z.literal(30),
+    total_combinations: z.literal('50063860'),
+  }),
+  games: z.array(z.array(z.number().int().min(1).max(60)).length(6)).length(5),
+  probabilities: z.object({
+    total_combinations: z.literal('50063860'),
+    total_counted_check: z.literal('50063860'),
+    calculation_method: z.literal('exact_venn_atom_dp'),
+    is_exact: z.literal(true),
+    at_least_one_bet_by_tier: z.array(megaViradaProbabilityEntrySchema).length(3),
+    best_tier_exclusive: z.array(megaViradaProbabilityEntrySchema).length(3),
+    any_prize_union: megaViradaProbabilityEntrySchema,
+    no_prize: z.object({
+      raw_numerator: integerStringSchema,
+      raw_denominator: z.literal('50063860'),
+      exact_numerator: integerStringSchema,
+      exact_denominator: integerStringSchema,
+      probability: z.number().finite().min(0).max(1),
+      percentage: z.string(),
+    }),
+    best_tier_sum_equals_space: z.literal(true),
+  }),
+  costs: z.object({
+    tariff_status: z.enum(['verified', 'unavailable']),
+    simple_bet_price_cents: z.number().int().min(0).nullable(),
+    unit_bet_cost_cents: integerStringSchema.nullable(),
+    games_count: z.literal(5),
+    total_cost_cents: integerStringSchema.nullable(),
+    price_updated_at: z.string().nullable(),
+    price_source: z.string().nullable(),
+    tariff_notice: z.string().nullable(),
+  }),
+  audit: z.object({
+    seed: integerStringSchema,
+    seed_auto_generated: z.boolean(),
+    generation_method: z.string(),
+    generation_method_label: z.string(),
+    engine_version: z.string(),
+    generated_at_utc: z.string(),
+    distinct_numbers_count: z.number().int().min(6).max(30),
+    unused_numbers_count: z.number().int().min(30).max(54),
+    duplicate_combinations_count: z.literal(0),
+    number_frequency: z
+      .array(
+        z.object({
+          number: z.number().int().min(1).max(60),
+          count: z.number().int().min(0).max(5),
+          pct_of_bets: z.number().finite().min(0).max(100),
+        })
+      )
+      .length(60),
+    overlap_matrix: z.object({
+      matrix: z.array(z.array(z.number().int().min(0).max(6)).length(5)).length(5),
+      pair_count: z.literal(10),
+      min_overlap: z.number().int().min(0).max(5),
+      max_overlap: z.number().int().min(0).max(5),
+      avg_overlap: z.number().finite().min(0).max(5),
+      disjoint_pairs_count: z.number().int().min(0).max(10),
+      total_overlapping_positions: z.number().int().min(0),
+    }),
+    coverage: z.object({
+      pairs: z.object({
+        covered_count: integerStringSchema,
+        total_universe_pairs: z.literal('1770'),
+        max_possible_for_5_bets: z.literal('75'),
+        efficiency_vs_max_pct: z.number().finite().min(0).max(100),
+        universe_coverage_percentage: z.number().finite().min(0).max(100),
+        coverage_fraction: z.string(),
+        repeated_appearances: integerStringSchema,
+        is_full_coverage_proven: z.boolean(),
+      }),
+      triples: z.object({
+        covered_count: integerStringSchema,
+        total_universe_triples: z.literal('34220'),
+        max_possible_for_5_bets: z.literal('100'),
+        efficiency_vs_max_pct: z.number().finite().min(0).max(100),
+        universe_coverage_percentage: z.number().finite().min(0).max(100),
+        coverage_fraction: z.string(),
+        repeated_appearances: integerStringSchema,
+        is_full_coverage_proven: z.boolean(),
+      }),
+      coverage_vs_guarantee_notice: z.string(),
+    }),
+    descriptive_distributions: z.object({
+      parity: z.object({
+        total_even: z.number().int().min(0).max(30),
+        total_odd: z.number().int().min(0).max(30),
+        ratio_even_pct: z.number().finite().min(0).max(100),
+      }),
+      sums: z.object({
+        min: z.number().int(),
+        max: z.number().int(),
+        avg: z.number().finite(),
+        per_bet: z.array(z.number().int()).length(5),
+      }),
+      ranges_thirds: z
+        .array(
+          z.object({
+            label: z.string(),
+            count: z.number().int().min(0).max(30),
+            pct_of_positions: z.number().finite().min(0).max(100),
+          })
+        )
+        .length(3),
+      ranges_decades: z
+        .array(
+          z.object({
+            label: z.string(),
+            count: z.number().int().min(0).max(30),
+            pct_of_positions: z.number().finite().min(0).max(100),
+          })
+        )
+        .length(6),
+      per_bet: z
+        .array(
+          z.object({
+            game_index: z.number().int().min(1).max(5),
+            numbers: z.array(z.number().int().min(1).max(60)).length(6),
+            even_count: z.number().int().min(0).max(6),
+            odd_count: z.number().int().min(0).max(6),
+            sum: z.number().int(),
+            min_number: z.number().int().min(1).max(60),
+            max_number: z.number().int().min(1).max(60),
+            amplitude: z.number().int().min(5).max(59),
+          })
+        )
+        .length(5),
+      non_predictive_notice: z.string(),
+    }),
+    formulas_used: z.array(z.object({ name: z.string(), expression: z.string() })),
+    methodological_limitations: z.array(z.string()),
+    axiom_notice: z.string(),
+  }),
+  execution_source: z.literal('python_fastapi_engine'),
+});
+
+export type PythonMegaViradaResponse = z.infer<typeof pythonMegaViradaResponseSchema>;
+
 function assertPositiveDenominatorAndIrreducible(
   rawNum: bigint,
   rawDen: bigint,
@@ -813,6 +983,173 @@ export function validatePythonCompareIntegrity(
   }
 }
 
+export function validatePythonMegaViradaIntegrity(
+  params: {
+    simpleBetPriceCents: number | null;
+    expectedSeed?: number;
+  },
+  data: PythonMegaViradaResponse
+): void {
+  const MEGA_SENA_SPACE = 50_063_860n;
+  if (BigInt(data.configuration.total_combinations) !== MEGA_SENA_SPACE) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INTEGRITY_ERROR',
+      502,
+      'Espaço amostral C(60, 6) retornado pelo motor Python diverge de 50.063.860.'
+    );
+  }
+
+  if (params.expectedSeed !== undefined && data.audit.seed !== String(params.expectedSeed)) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INTEGRITY_ERROR',
+      502,
+      'A semente ecoada pelo motor Python diverge da semente solicitada.'
+    );
+  }
+
+  const seenGames = new Set<string>();
+  const usedNumbers = new Set<number>();
+  for (let i = 0; i < data.games.length; i += 1) {
+    const game = data.games[i];
+    const unique = new Set(game);
+    if (game.length !== 6 || unique.size !== 6) {
+      throw new MathEngineError(
+        'MATH_ENGINE_INTEGRITY_ERROR',
+        502,
+        `Jogo #${i + 1} da Mega da Virada possui dezenas inválidas ou repetidas.`
+      );
+    }
+    for (let j = 1; j < game.length; j += 1) {
+      if (game[j] <= game[j - 1]) {
+        throw new MathEngineError(
+          'MATH_ENGINE_INTEGRITY_ERROR',
+          502,
+          `Jogo #${i + 1} da Mega da Virada não está em ordem estritamente crescente.`
+        );
+      }
+    }
+    const key = game.join(',');
+    if (seenGames.has(key)) {
+      throw new MathEngineError(
+        'MATH_ENGINE_INTEGRITY_ERROR',
+        502,
+        'Jogos duplicados detectados na resposta da Mega da Virada.'
+      );
+    }
+    seenGames.add(key);
+    for (const n of game) {
+      if (n < 1 || n > 60) {
+        throw new MathEngineError(
+          'MATH_ENGINE_INTEGRITY_ERROR',
+          502,
+          `Dezena ${n} fora do intervalo válido [01..60].`
+        );
+      }
+      usedNumbers.add(n);
+    }
+  }
+
+  if (data.audit.distinct_numbers_count !== usedNumbers.size) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INTEGRITY_ERROR',
+      502,
+      'Contagem de dezenas distintas diverge dos jogos retornados.'
+    );
+  }
+
+  const freqTotal = data.audit.number_frequency.reduce((acc, item) => acc + item.count, 0);
+  if (freqTotal !== 30) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INTEGRITY_ERROR',
+      502,
+      'Soma das frequências das dezenas difere de 30 posições totais.'
+    );
+  }
+
+  for (let i = 0; i < 5; i += 1) {
+    const setI = new Set(data.games[i]);
+    for (let j = 0; j < 5; j += 1) {
+      const setJ = new Set(data.games[j]);
+      let overlap = 0;
+      for (const n of setI) {
+        if (setJ.has(n)) overlap += 1;
+      }
+      if (data.audit.overlap_matrix.matrix[i][j] !== overlap) {
+        throw new MathEngineError(
+          'MATH_ENGINE_INTEGRITY_ERROR',
+          502,
+          `Matriz de sobreposição inconsistente na posição [${i + 1}, ${j + 1}].`
+        );
+      }
+    }
+  }
+
+  const senaEntry = data.probabilities.at_least_one_bet_by_tier.find((e) => e.tier_hits === 6);
+  if (
+    !senaEntry ||
+    senaEntry.raw_numerator !== '5' ||
+    senaEntry.raw_denominator !== '50063860' ||
+    senaEntry.exact_numerator !== '1' ||
+    senaEntry.exact_denominator !== '10012772'
+  ) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INTEGRITY_ERROR',
+      502,
+      'Probabilidade exata da Sena diverge de 5 / 50.063.860 (1 / 10.012.772).'
+    );
+  }
+
+  for (const entry of [
+    ...data.probabilities.at_least_one_bet_by_tier,
+    ...data.probabilities.best_tier_exclusive,
+    data.probabilities.any_prize_union,
+  ]) {
+    assertPositiveDenominatorAndIrreducible(
+      BigInt(entry.raw_numerator),
+      BigInt(entry.raw_denominator),
+      BigInt(entry.exact_numerator),
+      BigInt(entry.exact_denominator),
+      entry.label
+    );
+  }
+
+  const bestSum =
+    data.probabilities.best_tier_exclusive.reduce(
+      (acc, entry) => acc + BigInt(entry.raw_numerator),
+      0n
+    ) + BigInt(data.probabilities.no_prize.raw_numerator);
+  if (bestSum !== MEGA_SENA_SPACE) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INTEGRITY_ERROR',
+      502,
+      'A soma das probabilidades mutuamente exclusivas não fecha exatamente C(60, 6).'
+    );
+  }
+
+  if (params.simpleBetPriceCents === null) {
+    if (data.costs.tariff_status !== 'unavailable' || data.costs.total_cost_cents !== null) {
+      throw new MathEngineError(
+        'MATH_ENGINE_INTEGRITY_ERROR',
+        502,
+        'Custo total não pode ser estimado quando não há tarifa oficial verificada.'
+      );
+    }
+  } else {
+    const expectedTotal = 5n * BigInt(params.simpleBetPriceCents);
+    if (
+      data.costs.tariff_status !== 'verified' ||
+      data.costs.total_cost_cents === null ||
+      BigInt(data.costs.total_cost_cents) !== expectedTotal
+    ) {
+      throw new MathEngineError(
+        'MATH_ENGINE_INTEGRITY_ERROR',
+        502,
+        'Custo total das 5 apostas diverge da tarifa oficial verificada.'
+      );
+    }
+  }
+}
+
 async function postPythonCombinationsEndpoint<T>(
   path: string,
   body: Record<string, unknown>,
@@ -1202,6 +1539,40 @@ export async function requestPythonCombinationsCompare(params: {
         maxBudgetCents: s.maxBudgetCents,
         chosenCount: s.chosenCount,
       })),
+    },
+    data
+  );
+  return data;
+}
+
+export async function requestPythonMegaViradaGenerate(params: {
+  seed?: number;
+  simpleBetPriceCents: number | null;
+  priceUpdatedAt: string | null;
+  priceSource: string | null;
+  signal?: AbortSignal;
+}) {
+  const data = await postPythonCombinationsEndpoint(
+    '/v1/combinations/mega-virada',
+    {
+      lottery_code: 'mega-sena',
+      universe_size: 60,
+      drawn_count: 6,
+      chosen_count: 6,
+      games_count: 5,
+      ...(params.seed !== undefined ? { seed: params.seed } : {}),
+      simple_bet_price_cents: params.simpleBetPriceCents,
+      price_updated_at: params.priceUpdatedAt,
+      price_source: params.priceSource,
+    },
+    pythonMegaViradaResponseSchema,
+    params.signal
+  );
+
+  validatePythonMegaViradaIntegrity(
+    {
+      simpleBetPriceCents: params.simpleBetPriceCents,
+      expectedSeed: params.seed,
     },
     data
   );

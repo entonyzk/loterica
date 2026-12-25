@@ -9,6 +9,7 @@ import {
   computeSpecializedModalityAnalysis,
   validateExplicitSimpleBets,
 } from '../../../src/modules/probabilities/specialized.ts';
+import { selectActiveTariffVersion } from '../../../src/modules/probabilities/rule-validity.ts';
 import { validateBody } from '../../middleware/validate.ts';
 import {
   ClientDisconnectedError,
@@ -32,6 +33,7 @@ import {
   requestPythonCombinationsCompare,
   requestPythonCombinationsCoverage,
   requestPythonCombinationsGenerate,
+  requestPythonMegaViradaGenerate,
 } from './combinations-client.ts';
 import {
   type ModalityRuleRepository,
@@ -141,6 +143,13 @@ const strategySpecSchema = z
 const combinationsCompareRequestSchema = modalityBaseSchema
   .extend({
     strategies: z.array(strategySpecSchema).min(1).max(5),
+  })
+  .strict();
+
+const megaViradaRequestSchema = z
+  .object({
+    seed: z.number().int().min(0).max(2_147_483_647).optional(),
+    referenceDate: z.string().trim().min(4).max(64).optional(),
   })
   .strict();
 
@@ -1002,6 +1011,98 @@ export function createMathRouter(
         return res.status(503).json({
           error: 'MATH_ENGINE_UNAVAILABLE',
           message: 'Falha de comunicação com o motor matemático Python.',
+        });
+      }
+    })
+  );
+
+  /**
+   * Mega da Virada 2026 — Gerador Matemático de 5 apostas simples (01–60) com auditoria exata.
+   * Sem fallback matemático local e sem tarifas fictícias: utiliza exclusivamente tarifa oficial
+   * verificada do catálogo (`lottery_tariff_versions`) quando disponível.
+   */
+  router.post(
+    '/python/mega-virada',
+    requireAuth,
+    pythonHeavyMathLimiter,
+    pythonConcurrencyMiddleware,
+    validateBody(megaViradaRequestSchema),
+    withConcurrencyLifecycle(async (req: LeaseAwareAuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof megaViradaRequestSchema>;
+        let referenceDate = new Date();
+        if (payload.referenceDate) {
+          const parsedDate = new Date(payload.referenceDate);
+          if (Number.isNaN(parsedDate.getTime())) {
+            return res.status(400).json({
+              error: 'INVALID_REFERENCE_DATE',
+              message: 'Data de referência inválida. Utilize formato ISO-8601.',
+            });
+          }
+          referenceDate = parsedDate;
+        }
+
+        let simpleBetPriceCents: number | null = null;
+        let priceUpdatedAt: string | null = null;
+        let priceSource: string | null = null;
+        let tariffLookupStatus: 'verified' | 'unavailable' | 'catalog_unavailable' = 'unavailable';
+
+        try {
+          const lottery = await repository.findLotteryByCode('mega-sena');
+          if (lottery && repository.findTariffVersionsByLotteryId) {
+            const tariffVersions = await repository.findTariffVersionsByLotteryId(lottery.id);
+            const activeTariff =
+              tariffVersions.length > 0
+                ? selectActiveTariffVersion(tariffVersions, referenceDate)
+                : null;
+            if (
+              activeTariff &&
+              activeTariff.isVerified &&
+              activeTariff.simpleBetPriceCents !== null
+            ) {
+              simpleBetPriceCents = activeTariff.simpleBetPriceCents;
+              priceUpdatedAt = activeTariff.validFrom.toISOString();
+              priceSource = activeTariff.officialSource;
+              tariffLookupStatus = 'verified';
+            }
+          }
+        } catch {
+          tariffLookupStatus = 'catalog_unavailable';
+        }
+
+        const execCtx = req.concurrencyContext;
+        execCtx?.assertActive();
+        const result = await requestPythonMegaViradaGenerate({
+          seed: payload.seed,
+          simpleBetPriceCents,
+          priceUpdatedAt,
+          priceSource,
+          signal: execCtx?.signal ?? req.concurrencyLease?.signal,
+        });
+        execCtx?.assertActive();
+        if (!canWriteResponse(res)) return;
+        return res.json({
+          ...result,
+          tariffLookupStatus,
+          persistenceStatus: {
+            saved: false,
+            reason:
+              'A persistência dedicada de pacotes da Mega da Virada ainda é uma pendência separada do contrato de simulações. Copie os jogos gerados caso deseje guardá-los.',
+          },
+        });
+      } catch (error) {
+        if (handleCancellationIfThrown(error, res)) return;
+        if (!canWriteResponse(res)) return;
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        if (error instanceof MathEngineError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        console.error('Unexpected error calling Python /combinations/mega-virada:', error);
+        return res.status(503).json({
+          error: 'MATH_ENGINE_UNAVAILABLE',
+          message: 'Falha de comunicação com o motor matemático Python. Nenhum jogo foi gerado localmente.',
         });
       }
     })

@@ -309,6 +309,20 @@ class CombinationsCompareRequest(BaseModel):
     strategies: List[StrategySpecInput] = Field(..., min_length=1, max_length=5)
 
 
+class MegaViradaGenerateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lottery_code: Literal["mega-sena"] = "mega-sena"
+    universe_size: Literal[60] = 60
+    drawn_count: Literal[6] = 6
+    chosen_count: Literal[6] = 6
+    games_count: Literal[5] = 5
+    seed: Optional[StrictInt] = Field(default=None, ge=0, le=2_147_483_647)
+    simple_bet_price_cents: Optional[StrictInt] = Field(default=None, ge=0, le=10_000_000)
+    price_updated_at: Optional[StrictStr] = Field(default=None, max_length=64)
+    price_source: Optional[StrictStr] = Field(default=None, max_length=512)
+
+
 # --- Contratos da Etapa 4: Estatística Descritiva Histórica ---
 
 

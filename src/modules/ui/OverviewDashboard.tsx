@@ -8,6 +8,7 @@ export type NavSectionId =
   | 'estatisticas'
   | 'laboratorio'
   | 'combinacoes'
+  | 'mega-virada'
   | 'simulador'
   | 'historico-simulacoes'
   | 'gerador'

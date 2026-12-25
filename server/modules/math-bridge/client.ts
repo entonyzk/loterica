@@ -511,12 +511,9 @@ export function resolvePythonBaseUrl(): string {
       'Motor matemático Python não configurado (MATH_ENGINE_URL ausente).'
     );
   }
+  let parsed: URL;
   try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('Protocolo não suportado');
-    }
-    return parsed.toString().replace(/\/+$/, '');
+    parsed = new URL(raw);
   } catch (err) {
     throw new MathEngineError(
       'MATH_ENGINE_INVALID_URL',
@@ -525,6 +522,48 @@ export function resolvePythonBaseUrl(): string {
       { cause: err }
     );
   }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new MathEngineError(
+      'MATH_ENGINE_INVALID_URL',
+      503,
+      'Configuração MATH_ENGINE_URL inválida no servidor (use http:// ou https://).'
+    );
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INVALID_URL',
+      503,
+      'Configuração MATH_ENGINE_URL inválida no servidor (credenciais embutidas não são permitidas).'
+    );
+  }
+
+  if (parsed.search.length > 0 || raw.includes('?')) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INVALID_URL',
+      503,
+      'Configuração MATH_ENGINE_URL inválida no servidor (query strings não são permitidas).'
+    );
+  }
+
+  if (parsed.hash.length > 0 || raw.includes('#')) {
+    throw new MathEngineError(
+      'MATH_ENGINE_INVALID_URL',
+      503,
+      'Configuração MATH_ENGINE_URL inválida no servidor (fragmentos não são permitidos).'
+    );
+  }
+
+  if (process.env.NODE_ENV === 'production' && parsed.protocol !== 'https:') {
+    throw new MathEngineError(
+      'MATH_ENGINE_INVALID_URL',
+      503,
+      'Configuração MATH_ENGINE_URL inválida em produção (protocolo HTTPS obrigatório).'
+    );
+  }
+
+  return parsed.toString().replace(/\/+$/, '');
 }
 
 export function buildPythonServiceAuthHeaders(): Record<string, string> {
@@ -665,6 +704,10 @@ export async function requestPythonTheoreticalProbability(params: {
     linked.cleanup();
   }
 
+  if (isPythonServiceAuthRejection(response.status)) {
+    throw createPythonServiceAuthError(response.status);
+  }
+
   if (response.status === 422) {
     const errBody = await response.json().catch(() => ({}));
     throw new MathEngineError(
@@ -674,10 +717,6 @@ export async function requestPythonTheoreticalProbability(params: {
         ? errBody.detail
         : 'Parâmetros rejeitados pelo motor matemático Python.'
     );
-  }
-
-  if (isPythonServiceAuthRejection(response.status)) {
-    throw createPythonServiceAuthError(response.status);
   }
 
   if (!response.ok) {

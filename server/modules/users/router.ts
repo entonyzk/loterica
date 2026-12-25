@@ -1,7 +1,11 @@
 import { and, count, desc, eq, sql } from 'drizzle-orm';
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { db } from '../../../src/db/index.ts';
+import {
+  DatabaseNotConfiguredError,
+  db,
+  isDatabaseUnavailableError,
+} from '../../../src/db/index.ts';
 import { analysisHistory, lotteryTypes, simulations, userBets, users } from '../../../src/db/schema.ts';
 import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/validate.ts';
@@ -26,6 +30,31 @@ function sanitizeProfile(dbUser: NonNullable<AuthRequest['dbUser']>) {
     createdAt: dbUser.createdAt,
     updatedAt: dbUser.updatedAt,
   };
+}
+
+function handleUsersDatabaseError(
+  error: unknown,
+  res: Response,
+  context: string,
+  fallbackMessage: string
+) {
+  if (error instanceof DatabaseNotConfiguredError) {
+    return res.status(503).json({
+      error: 'DATABASE_NOT_CONFIGURED',
+      message: 'Banco de dados PostgreSQL não configurado neste ambiente.',
+    });
+  }
+  if (isDatabaseUnavailableError(error)) {
+    return res.status(503).json({
+      error: 'DATABASE_UNAVAILABLE',
+      message: 'Banco de dados PostgreSQL temporariamente indisponível.',
+    });
+  }
+  console.error(`Failed to ${context}:`, error);
+  return res.status(500).json({
+    error: 'DATABASE_ERROR',
+    message: fallbackMessage,
+  });
 }
 
 const RETENTION_CHECK_NEGATIVE_TTL_MS = 30_000;
@@ -98,11 +127,12 @@ usersRouter.get('/profile', requireAuth, async (req: AuthRequest, res) => {
       },
     });
   } catch (error) {
-    console.error('Failed to fetch user profile:', error);
-    return res.status(500).json({
-      error: 'DATABASE_ERROR',
-      message: 'Não foi possível carregar o perfil do usuário.',
-    });
+    return handleUsersDatabaseError(
+      error,
+      res,
+      'fetch user profile',
+      'Não foi possível carregar o perfil do usuário.'
+    );
   }
 });
 
@@ -144,11 +174,12 @@ usersRouter.patch(
         profile: updated[0],
       });
     } catch (error) {
-      console.error('Failed to update user profile:', error);
-      return res.status(500).json({
-        error: 'DATABASE_ERROR',
-        message: 'Não foi possível atualizar o perfil do usuário.',
-      });
+      return handleUsersDatabaseError(
+        error,
+        res,
+        'update user profile',
+        'Não foi possível atualizar o perfil do usuário.'
+      );
     }
   }
 );
@@ -211,11 +242,12 @@ usersRouter.get('/analyses', requireAuth, async (req: AuthRequest, res) => {
 
     return res.json({ total: items.length, items });
   } catch (error) {
-    console.error('Failed to load user analyses history:', error);
-    return res.status(500).json({
-      error: 'DATABASE_ERROR',
-      message: 'Não foi possível consultar histórico de análises.',
-    });
+    return handleUsersDatabaseError(
+      error,
+      res,
+      'load user analyses history',
+      'Não foi possível consultar histórico de análises.'
+    );
   }
 });
 

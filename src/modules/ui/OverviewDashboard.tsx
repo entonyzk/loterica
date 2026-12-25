@@ -60,6 +60,7 @@ interface HealthSummary {
     optionalServicesTotal: number;
     missingExternalServices: string[];
   };
+  schemaEntitiesCount?: number;
   services?: ServiceDiagnostic[];
 }
 
@@ -433,9 +434,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
             <span>Entidades Relacionais</span>
             <ShieldCheck className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
           </div>
-          <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">19</p>
+          <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
+            {loading || typeof health?.schemaEntitiesCount !== 'number'
+              ? '—'
+              : health.schemaEntitiesCount}
+          </p>
           <p className="mt-1 text-xs text-neutral-400">
-            PostgreSQL Cloud SQL com proveniência e revisões
+            Tabelas no schema PostgreSQL com proveniência e revisões
           </p>
         </div>
 

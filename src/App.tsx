@@ -59,18 +59,63 @@ interface MenuItem {
   planned?: boolean;
 }
 
-const MAIN_MENU: MenuItem[] = [
-  { id: 'inicio', label: 'Início', icon: Home },
-  { id: 'loterias', label: 'Loterias', icon: Layers },
-  { id: 'estatisticas', label: 'Estatísticas', icon: BarChart3 },
-  { id: 'laboratorio', label: 'Laboratório matemático', icon: Cpu },
-  { id: 'combinacoes', label: 'Laboratório de Combinações', icon: Sigma },
-  { id: 'simulador', label: 'Simulador', icon: Activity },
-  { id: 'historico-simulacoes', label: 'Histórico de simulações', icon: Archive },
-  { id: 'gerador', label: 'Gerador de jogos', icon: Sparkles, planned: true },
-  { id: 'fechamentos', label: 'Fechamentos', icon: Grid, planned: true },
-  { id: 'historico', label: 'Histórico', icon: History },
-  { id: 'conta', label: 'Minha conta', icon: User },
+interface MenuGroup {
+  title: string;
+  items: MenuItem[];
+}
+
+const MENU_GROUPS: MenuGroup[] = [
+  {
+    title: 'Visão Geral',
+    items: [
+      { id: 'inicio', label: 'Início', icon: Home },
+      { id: 'loterias', label: 'Loterias', icon: Layers },
+    ],
+  },
+  {
+    title: 'Laboratórios & Simulação',
+    items: [
+      { id: 'laboratorio', label: 'Laboratório matemático', icon: Cpu },
+      { id: 'estatisticas', label: 'Estatísticas', icon: BarChart3 },
+      { id: 'combinacoes', label: 'Laboratório de Combinações', icon: Sigma },
+      { id: 'simulador', label: 'Simulador', icon: Activity },
+    ],
+  },
+  {
+    title: 'Histórico',
+    items: [
+      { id: 'historico', label: 'Histórico', icon: History },
+      { id: 'historico-simulacoes', label: 'Histórico de simulações', icon: Archive },
+    ],
+  },
+  {
+    title: 'Planejados',
+    items: [
+      { id: 'gerador', label: 'Gerador de jogos', icon: Sparkles, planned: true },
+      { id: 'fechamentos', label: 'Fechamentos', icon: Grid, planned: true },
+    ],
+  },
+  {
+    title: 'Conta',
+    items: [{ id: 'conta', label: 'Minha conta', icon: User }],
+  },
+];
+
+const MAIN_MENU: MenuItem[] = MENU_GROUPS.flatMap((group) => group.items);
+
+const LAB_SECTIONS: NavSectionId[] = ['laboratorio', 'estatisticas', 'combinacoes', 'simulador'];
+const HISTORY_SECTIONS: NavSectionId[] = ['historico', 'historico-simulacoes'];
+
+const MOBILE_LAB_SUBNAV: Array<{ id: NavSectionId; label: string }> = [
+  { id: 'laboratorio', label: 'Matemático' },
+  { id: 'estatisticas', label: 'Estatísticas' },
+  { id: 'combinacoes', label: 'Combinações' },
+  { id: 'simulador', label: 'Simulador (MC/Cenários)' },
+];
+
+const MOBILE_HISTORY_SUBNAV: Array<{ id: NavSectionId; label: string }> = [
+  { id: 'historico', label: 'Concursos' },
+  { id: 'historico-simulacoes', label: 'Simulações' },
 ];
 
 const MOBILE_PRIMARY_TABS: Array<{ id: NavSectionId; label: string; icon: React.FC<{ className?: string }> }> = [
@@ -146,37 +191,46 @@ const LotusShell: React.FC = () => {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-5" aria-label="Menu principal">
-          <ul className="space-y-1">
-            {MAIN_MENU.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeSection === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo(item.id)}
-                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors cursor-pointer whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[#181B22] font-medium text-[#E5C158]'
-                        : 'text-neutral-300 hover:bg-white/[0.03] hover:text-white'
-                    }`}
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon
-                        className={`h-4 w-4 shrink-0 ${
-                          isActive ? 'text-[#E5C158]' : 'text-neutral-400'
-                        }`}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.planned && (
-                      <span className="text-[11px] text-neutral-500 shrink-0">Planejado</span>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="space-y-5">
+            {MENU_GROUPS.map((group) => (
+              <div key={group.title}>
+                <p className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-wider text-neutral-500">
+                  {group.title}
+                </p>
+                <ul className="space-y-1">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeSection === item.id;
+                    return (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => navigateTo(item.id)}
+                          className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-[#181B22] font-medium text-[#E5C158]'
+                              : 'text-neutral-300 hover:bg-white/[0.03] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-3 min-w-0">
+                            <Icon
+                              className={`h-4 w-4 shrink-0 ${
+                                isActive ? 'text-[#E5C158]' : 'text-neutral-400'
+                              }`}
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.planned && (
+                            <span className="text-[11px] text-neutral-500 shrink-0">Planejado</span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </div>
 
           {isAdmin && (
             <div className="mt-6 border-t border-white/8 pt-4">
@@ -286,35 +340,44 @@ const LotusShell: React.FC = () => {
                   </button>
                 </div>
 
-                <nav className="flex-1 overflow-y-auto p-3">
-                  <ul className="space-y-1">
-                    {MAIN_MENU.map((item) => {
-                      const Icon = item.icon;
-                      const isActive = activeSection === item.id;
-                      return (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => navigateTo(item.id)}
-                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-3 text-left text-sm cursor-pointer ${
-                              isActive
-                                ? 'bg-[#181B22] font-medium text-[#E5C158]'
-                                : 'text-neutral-300'
-                            }`}
-                          >
-                            <span className="flex items-center gap-3">
-                              <Icon className="h-4 w-4 shrink-0" />
-                              <span>{item.label}</span>
-                            </span>
-                            {item.planned && (
-                              <span className="text-[11px] text-neutral-500">Planejado</span>
-                            )}
-                          </button>
-                        </li>
-                      );
-                    })}
+                <nav className="flex-1 overflow-y-auto p-3" aria-label="Menu móvel">
+                  <div className="space-y-4">
+                    {MENU_GROUPS.map((group) => (
+                      <div key={group.title}>
+                        <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-neutral-500">
+                          {group.title}
+                        </p>
+                        <ul className="space-y-1">
+                          {group.items.map((item) => {
+                            const Icon = item.icon;
+                            const isActive = activeSection === item.id;
+                            return (
+                              <li key={item.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => navigateTo(item.id)}
+                                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-3 text-left text-sm cursor-pointer ${
+                                    isActive
+                                      ? 'bg-[#181B22] font-medium text-[#E5C158]'
+                                      : 'text-neutral-300'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-3">
+                                    <Icon className="h-4 w-4 shrink-0" />
+                                    <span>{item.label}</span>
+                                  </span>
+                                  {item.planned && (
+                                    <span className="text-[11px] text-neutral-500">Planejado</span>
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </div>
+                    ))}
                     {isAdmin && (
-                      <li className="pt-3 mt-3 border-t border-white/8">
+                      <div className="pt-3 border-t border-white/8">
                         <button
                           type="button"
                           onClick={() => navigateTo('admin')}
@@ -327,14 +390,46 @@ const LotusShell: React.FC = () => {
                           <Shield className="h-4 w-4 shrink-0" />
                           <span>Administração</span>
                         </button>
-                      </li>
+                      </div>
                     )}
-                  </ul>
+                  </div>
                 </nav>
               </motion.div>
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Subnavegação contextual móvel para acesso rápido aos sub-módulos de Lab e Histórico */}
+        {(LAB_SECTIONS.includes(activeSection) || HISTORY_SECTIONS.includes(activeSection)) && (
+          <nav
+            aria-label={
+              LAB_SECTIONS.includes(activeSection)
+                ? 'Sub-módulos do laboratório'
+                : 'Tipos de histórico'
+            }
+            className="flex gap-2 overflow-x-auto border-b border-white/8 bg-[#0D0F14]/90 px-4 py-2 lg:hidden"
+          >
+            {(LAB_SECTIONS.includes(activeSection) ? MOBILE_LAB_SUBNAV : MOBILE_HISTORY_SUBNAV).map(
+              (sub) => {
+                const isActive = activeSection === sub.id;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => navigateTo(sub.id)}
+                    className={`min-h-[38px] shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                      isActive
+                        ? 'border-[#D4AF37]/60 bg-[#181B22] text-[#E5C158]'
+                        : 'border-white/10 bg-[#12141A] text-neutral-300'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                );
+              }
+            )}
+          </nav>
+        )}
 
         {/* Viewport Principal */}
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -381,7 +476,12 @@ const LotusShell: React.FC = () => {
       >
         {MOBILE_PRIMARY_TABS.map((tab) => {
           const Icon = tab.icon;
-          const isActive = activeSection === tab.id;
+          const isActive =
+            tab.id === 'laboratorio'
+              ? LAB_SECTIONS.includes(activeSection)
+              : tab.id === 'historico'
+                ? HISTORY_SECTIONS.includes(activeSection)
+                : activeSection === tab.id;
           return (
             <button
               key={tab.id}

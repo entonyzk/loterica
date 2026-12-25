@@ -30,6 +30,12 @@ vi.mock('../../src/modules/auth/AuthContext', () => ({
     signInWithGoogle: async () => undefined,
     logout: async () => undefined,
     refreshProfile: async () => undefined,
+    getFreshIdToken: async () => (mockedRole ? 'mock-token' : null),
+    authFetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (mockedRole) headers.set('Authorization', 'Bearer mock-token');
+      return fetch(input, { ...init, headers });
+    },
   }),
 }));
 

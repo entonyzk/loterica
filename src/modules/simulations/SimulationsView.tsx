@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertCircle, FlaskConical, GitCompare, History, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { formatApiErrorMessage, parseApiErrorResponse } from '../ui/api-error';
 import { MonteCarloComparator } from './MonteCarloComparator';
 import { MonteCarloSimulator } from './MonteCarloSimulator';
 import { ScenarioLab } from './ScenarioLab';
@@ -37,7 +38,13 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
       try {
         const res = await fetch('/api/lotteries');
         if (!res.ok) {
-          throw new Error(`Falha ao consultar /api/lotteries (HTTP ${res.status}).`);
+          const parsedErr = await parseApiErrorResponse(
+            res,
+            'Não foi possível consultar o catálogo oficial de modalidades.'
+          );
+          if (!active) return;
+          setCatalogError(formatApiErrorMessage(parsedErr));
+          return;
         }
         const json = await res.json();
         const items: CatalogLotteryItem[] = Array.isArray(json.items) ? json.items : [];

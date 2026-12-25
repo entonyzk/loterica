@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Search } from 'lucide-react';
+import { formatApiErrorMessage, parseApiErrorResponse } from '../ui/api-error';
 
 interface SpecialEventItem {
   id: number;
@@ -79,7 +80,15 @@ export const LotteriesView: React.FC = () => {
     async function loadLotteries() {
       try {
         const res = await fetch('/api/lotteries');
-        if (!res.ok) throw new Error('Erro ao carregar modalidades do banco PostgreSQL.');
+        if (!res.ok) {
+          const parsedErr = await parseApiErrorResponse(
+            res,
+            'Não foi possível carregar o catálogo de modalidades no momento.'
+          );
+          if (!active) return;
+          setError(formatApiErrorMessage(parsedErr));
+          return;
+        }
         const data = await res.json();
         if (!active) return;
         const items: LotteryItem[] = data.items ?? [];
@@ -87,7 +96,11 @@ export const LotteriesView: React.FC = () => {
         if (items.length > 0) setSelected(items[0]);
       } catch (err) {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'Erro desconhecido.');
+        setError(
+          err instanceof Error && err.message
+            ? `Erro de comunicação ao carregar modalidades: ${err.message}`
+            : 'Erro desconhecido ao carregar modalidades.'
+        );
       } finally {
         if (active) setLoading(false);
       }

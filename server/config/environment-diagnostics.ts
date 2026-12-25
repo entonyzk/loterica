@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { Table, is } from 'drizzle-orm';
 import {
   isValidTestDatabaseName,
   resolveDatabaseCredentials,
 } from '../../src/db/index.ts';
+import * as schema from '../../src/db/schema.ts';
 import { isGeminiConfigured } from '../modules/ai/gemini-service.ts';
 import {
   getMathEngineArchitectureStatus,
@@ -22,6 +24,14 @@ export function resolveLogLevel(): LogLevel {
 
 export function isBootstrapAdminEmailConfigured(): boolean {
   return Boolean(process.env.BOOTSTRAP_ADMIN_EMAIL?.trim());
+}
+
+/**
+ * Conta as entidades relacionais (`pgTable`) declaradas em `src/db/schema.ts`
+ * sem abrir conexão nem executar SQL no PostgreSQL.
+ */
+export function getSchemaEntitiesCount(): number {
+  return Object.values(schema).filter((value) => is(value, Table)).length;
 }
 
 export type ServiceConnectionState =

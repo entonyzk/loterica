@@ -1,5 +1,9 @@
 import { Router, type Response } from 'express';
 import rateLimit, { ipKeyGenerator, type Store } from 'express-rate-limit';
+import {
+  DatabaseNotConfiguredError,
+  isDatabaseUnavailableError,
+} from '../../../src/db/index.ts';
 import { buildRateLimitStore } from '../../config/security.ts';
 import { type AuthRequest, requireAuth } from '../../middleware/auth.ts';
 import { validateBody, validateQuery } from '../../middleware/validate.ts';
@@ -56,6 +60,20 @@ function handleHistoryError(error: unknown, res: Response, routeLabel: string) {
       error: error.code,
       message: error.message,
       ...(error.details ? { details: error.details } : {}),
+    });
+  }
+
+  if (error instanceof DatabaseNotConfiguredError) {
+    return res.status(503).json({
+      error: 'DATABASE_NOT_CONFIGURED',
+      message: 'Banco de dados PostgreSQL não configurado neste ambiente.',
+    });
+  }
+
+  if (isDatabaseUnavailableError(error)) {
+    return res.status(503).json({
+      error: 'DATABASE_UNAVAILABLE',
+      message: 'Banco de dados PostgreSQL temporariamente indisponível.',
     });
   }
 

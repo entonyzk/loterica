@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildEnvironmentDiagnostics,
   buildSanitizedMathEngineHealth,
+  getSchemaEntitiesCount,
   isBootstrapAdminEmailConfigured,
   resolveLogLevel,
 } from './server/config/environment-diagnostics.ts';
@@ -94,6 +95,7 @@ export function createApp() {
         isolatedFromMathCalculations: true,
       },
       environmentSummary: diagnostics.summary,
+      schemaEntitiesCount: getSchemaEntitiesCount(),
       runtimeConfig: {
         logLevel: resolveLogLevel(),
         bootstrapAdminEmailConfigured: isBootstrapAdminEmailConfigured(),

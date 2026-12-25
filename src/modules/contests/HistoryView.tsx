@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileText, Search, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import {
+  formatApiErrorMessage,
+  parseApiErrorResponse,
+  type ParsedApiError,
+} from '../ui/api-error';
 
 interface LotteryOption {
   id: number;
@@ -66,7 +71,7 @@ function formatCentsPt(cents: number): string {
 }
 
 export const HistoryView: React.FC = () => {
-  const { idToken } = useAuth();
+  const { idToken, authFetch } = useAuth();
 
   const [lotteries, setLotteries] = useState<LotteryOption[]>([]);
   const [lotteryFilter, setLotteryFilter] = useState<string>('');
@@ -89,9 +94,11 @@ export const HistoryView: React.FC = () => {
 
   const [selectedDetail, setSelectedDetail] = useState<ContestDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
 
   const [userAnalyses, setUserAnalyses] = useState<UserAnalysisItem[]>([]);
   const [analysesLoading, setAnalysesLoading] = useState(false);
+  const [analysesError, setAnalysesError] = useState<ParsedApiError | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -120,7 +127,15 @@ export const HistoryView: React.FC = () => {
           params.set('contestNumber', contestSearch.trim());
         }
         const res = await fetch(`/api/contests?${params.toString()}`);
-        if (!res.ok) throw new Error('Falha ao consultar concursos no PostgreSQL.');
+        if (!res.ok) {
+          const parsedErr = await parseApiErrorResponse(
+            res,
+            'Não foi possível consultar concursos no momento.'
+          );
+          if (!active) return;
+          setError(formatApiErrorMessage(parsedErr));
+          return;
+        }
         const data = await res.json();
         if (!active) return;
         setContests(data.items ?? []);
@@ -130,7 +145,11 @@ export const HistoryView: React.FC = () => {
         setTotalPages(data.totalPages ?? 1);
       } catch (err) {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'Erro ao carregar histórico.');
+        setError(
+          err instanceof Error && err.message
+            ? `Erro de comunicação ao carregar concursos: ${err.message}`
+            : 'Erro ao carregar histórico de concursos.'
+        );
       } finally {
         if (active) setLoading(false);
       }
@@ -146,18 +165,37 @@ export const HistoryView: React.FC = () => {
     async function loadAnalyses() {
       if (!idToken) {
         setUserAnalyses([]);
+        setAnalysesError(null);
         return;
       }
       setAnalysesLoading(true);
+      setAnalysesError(null);
       try {
-        const res = await fetch('/api/users/analyses', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
-        if (!res.ok) return;
+        const res = await authFetch('/api/users/analyses', { method: 'GET' });
+        if (!active) return;
+        if (!res.ok) {
+          const parsedErr = await parseApiErrorResponse(
+            res,
+            'Não foi possível consultar seu histórico de análises no momento.'
+          );
+          if (!active) return;
+          setUserAnalyses([]);
+          setAnalysesError(parsedErr);
+          return;
+        }
         const json = await res.json();
         if (active) setUserAnalyses(json.items ?? []);
-      } catch {
-        // Silencioso se não houver histórico autenticado
+      } catch (err) {
+        if (!active) return;
+        setUserAnalyses([]);
+        setAnalysesError({
+          status: 0,
+          kind: 'unexpected',
+          message:
+            err instanceof Error && err.message
+              ? `Falha de comunicação ao consultar análises: ${err.message}`
+              : 'Falha de comunicação ao consultar análises.',
+        });
       } finally {
         if (active) setAnalysesLoading(false);
       }
@@ -166,15 +204,29 @@ export const HistoryView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [idToken]);
+  }, [idToken, authFetch]);
 
   const openContestDetails = async (contestId: number) => {
     setDetailLoading(true);
+    setDetailError(null);
     try {
       const res = await fetch(`/api/contests/${contestId}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        const parsedErr = await parseApiErrorResponse(
+          res,
+          'Não foi possível carregar os detalhes deste concurso.'
+        );
+        setDetailError(formatApiErrorMessage(parsedErr));
+        return;
+      }
       const json = await res.json();
       setSelectedDetail(json);
+    } catch (err) {
+      setDetailError(
+        err instanceof Error && err.message
+          ? `Falha de comunicação ao carregar detalhes do concurso: ${err.message}`
+          : 'Falha de comunicação ao carregar detalhes do concurso.'
+      );
     } finally {
       setDetailLoading(false);
     }
@@ -451,6 +503,14 @@ export const HistoryView: React.FC = () => {
         <h2 className="font-display text-base font-semibold text-[#F1F2F4]">
           Histórico de Análises Estatísticas do Usuário
         </h2>
+        {detailError && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-200"
+          >
+            {detailError}
+          </div>
+        )}
         {!idToken ? (
           <p className="mt-2 text-xs leading-relaxed text-neutral-400">
             Entre na sua conta para registrar e consultar suas execuções salvas no Laboratório
@@ -458,6 +518,21 @@ export const HistoryView: React.FC = () => {
           </p>
         ) : analysesLoading ? (
           <div className="mt-3 h-16 animate-pulse rounded-lg bg-white/5" />
+        ) : analysesError ? (
+          <div
+            role="alert"
+            className={`mt-3 rounded-lg border p-3 text-xs ${
+              analysesError.kind === 'auth'
+                ? 'border-[#D4AF37]/35 bg-[#D4AF37]/5 text-[#F6E299]'
+                : analysesError.kind === 'unavailable'
+                  ? 'border-amber-500/35 bg-amber-500/5 text-amber-200'
+                  : 'border-red-500/35 bg-red-500/5 text-red-200'
+            }`}
+          >
+            {analysesError.status > 0
+              ? formatApiErrorMessage(analysesError)
+              : analysesError.message}
+          </div>
         ) : userAnalyses.length === 0 ? (
           <p className="mt-2 text-xs text-neutral-400">
             Nenhuma análise salva até o momento. No Laboratório Estatístico, clique em &ldquo;Salvar

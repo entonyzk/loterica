@@ -69,6 +69,11 @@ export interface SimulationReceiptStoreLike {
     userId: number,
     uid: string
   ): ReceiptLookupResult | Promise<ReceiptLookupResult>;
+  deleteForUser?(
+    engineExecutionId: string,
+    userId: number,
+    uid: string
+  ): boolean | Promise<boolean>;
   purgeExpired?(): number | Promise<number>;
   getStats?():
     | { count: number; totalBytes: number; maxEntries: number; maxTotalBytes: number; ttlMs: number }
@@ -358,6 +363,23 @@ export class PgSimulationReceiptStore implements SimulationReceiptStoreLike {
     } finally {
       client.release();
     }
+  }
+
+  /**
+   * Remove o recibo somente se pertencer ao par (user_id, uid) informado.
+   * Chamado estritamente após commit bem-sucedido da persistência no histórico.
+   */
+  public async deleteForUser(
+    engineExecutionId: string,
+    userId: number,
+    uid: string
+  ): Promise<boolean> {
+    const pool = this.poolFactory();
+    const res = await pool.query(
+      'DELETE FROM simulation_execution_receipts WHERE engine_execution_id = $1 AND user_id = $2 AND uid = $3',
+      [engineExecutionId, userId, uid]
+    );
+    return Number(res.rowCount ?? 0) > 0;
   }
 
   public async purgeExpired(batchSize = 500): Promise<number> {

@@ -98,7 +98,8 @@ export function createApp() {
     res.json({
       service: 'lotus-ai-api',
       status: 'operational',
-      stage: 'Etapa 4 — Ingestão Histórica e Estatística Descritiva',
+      version: '5.5.1',
+      stage: 'Etapa 5.5.1 — Simulação, Histórico Persistente e Endurecimento',
       environment: isProd ? 'production' : 'development',
       database: 'postgresql-cloudsql',
       axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
@@ -123,13 +124,14 @@ export function createApp() {
   app.use('/api/admin', adminRouter);
   app.use('/api/math', mathRouter);
 
-  // --- Contratos Planejados (Etapa 5+) — Retornam 501 explícito, nunca resultados simulados ---
-  const plannedHandler = (targetStage: string, description: string) => {
+  // --- Contratos Legados Descontinuados (501 explícito preservado por compatibilidade) ---
+  const deprecatedLegacyHandler = (targetStage: string, description: string, replacements: string[]) => {
     return (_req: Request, res: Response) => {
       res.status(501).json({
         error: 'NOT_IMPLEMENTED',
-        status: 'planned',
+        status: 'deprecated',
         targetStage,
+        replacements,
         message: description,
       });
     };
@@ -137,16 +139,27 @@ export function createApp() {
 
   app.post(
     '/api/simulations',
-    plannedHandler(
-      'Etapa 5',
-      'Motor de simulações Monte Carlo planejado para a Etapa 5.'
+    deprecatedLegacyHandler(
+      'Etapa 5.3+',
+      'Rota legada substituída pelas rotas especializadas de simulação e histórico.',
+      [
+        'POST /api/simulations/monte-carlo',
+        'POST /api/simulations/compare',
+        'POST /api/scenarios/compare',
+        'POST /api/simulations/history',
+      ]
     )
   );
   app.post(
     '/api/analyses',
-    plannedHandler(
-      'Etapa 5',
-      'Motor unificado de simulações e backtesting planejado para a Etapa 5.'
+    deprecatedLegacyHandler(
+      'Etapa 4–5.3+',
+      'Rota legada substituída pelas rotas especializadas de estatística descritiva e simulação.',
+      [
+        'GET /api/statistics/:lotteryId',
+        'POST /api/statistics/:lotteryId/compare-periods',
+        'POST /api/simulations/monte-carlo',
+      ]
     )
   );
 

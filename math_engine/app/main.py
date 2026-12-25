@@ -83,8 +83,9 @@ def health():
     return {
         "status": "ready",
         "service": "lotus-math-engine",
+        "version": app.version,
         "execution_source": "python_fastapi_engine",
-        "stage": "etapa-4-estatistica-descritiva-historica",
+        "stage": "etapa-5.5.1-simulacao-e-historico",
         "axiom": INDEPENDENCE_AXIOM_STATEMENT,
     }
 

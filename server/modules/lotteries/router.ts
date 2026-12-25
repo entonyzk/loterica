@@ -8,7 +8,7 @@ import {
   lotteryTypes,
   specialEvents,
 } from '../../../src/db/schema.ts';
-import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
+import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
 import {
   classifyRuleTemporalStatus,
   classifyTariffTemporalStatus,
@@ -19,16 +19,7 @@ import { validateQuery } from '../../middleware/validate.ts';
 
 export const lotteriesRouter = Router();
 
-let seedPromise: Promise<void> | null = null;
-async function ensureSeededOnce() {
-  if (!seedPromise) {
-    seedPromise = ensureInitialCatalogSeeded().catch((err) => {
-      seedPromise = null;
-      throw err;
-    });
-  }
-  return seedPromise;
-}
+const ensureSeededOnce = ensureInitialCatalogSeededOnce;
 
 const listQuerySchema = z.object({
   status: z.enum(['awaiting_rules', 'configured', 'active', 'archived']).optional(),

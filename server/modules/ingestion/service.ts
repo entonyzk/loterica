@@ -15,7 +15,7 @@ import {
   lotteryTypes,
   prizeTiers,
 } from '../../../src/db/schema.ts';
-import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
+import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
 import { invalidateStatisticsCache } from '../statistics/cache.ts';
 import {
   CaixaPortalError,
@@ -88,7 +88,7 @@ export interface IngestBatchOutcome {
 }
 
 async function resolveLotteryAndRules(lotteryIdOrCode: number | string) {
-  await ensureInitialCatalogSeeded();
+  await ensureInitialCatalogSeededOnce();
   const isNumeric =
     typeof lotteryIdOrCode === 'number' ||
     (typeof lotteryIdOrCode === 'string' && /^\d+$/.test(lotteryIdOrCode));
@@ -1655,7 +1655,7 @@ export async function resolveValidationIssue(params: {
 }
 
 export async function getDataCenterOverview() {
-  await ensureInitialCatalogSeeded();
+  await ensureInitialCatalogSeededOnce();
   const lotteries = await db.select().from(lotteryTypes).orderBy(asc(lotteryTypes.id));
   const sources = await db.select().from(dataSources).orderBy(asc(dataSources.id));
 

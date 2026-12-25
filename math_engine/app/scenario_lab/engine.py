@@ -345,6 +345,12 @@ class ScenarioLab:
             "per_configuration_costs": per_config_costs_for_sig,
             "config_signatures": [item["reproducibility_signature"] for item in individual_results],
         }
+        # Compatibilidade Node ↔ Python (F-17):
+        # json.dumps usa ensure_ascii=True por padrão, divergindo de RFC 8785 (JCS)
+        # para strings não-ASCII. Preservado intencionalmente para não quebrar
+        # assinaturas já persistidas: no Node, `reproducibility_signature` é tratada
+        # como string opaca e o hash canônico RFC 8785 do payload persistido é
+        # calculado separadamente em `server/modules/simulation-persistence/canonical-json.ts`.
         report_signature = hashlib.sha256(
             json.dumps(sig_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()

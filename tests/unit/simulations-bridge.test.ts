@@ -1030,8 +1030,8 @@ describe('Unitários — Etapa 5.3 Fase 2: Bridge Node.js Monte Carlo e Laborat�
     expect(openapi.paths['/api/simulations/monte-carlo'].post['x-lotus-status']).toBe('implemented');
     expect(openapi.paths['/api/simulations/compare'].post['x-lotus-status']).toBe('implemented');
     expect(openapi.paths['/api/scenarios/compare'].post['x-lotus-status']).toBe('implemented');
-    expect(openapi.paths['/api/simulations'].post['x-lotus-status']).toBe('planned');
-    expect(openapi.paths['/api/analyses'].post['x-lotus-status']).toBe('planned');
+    expect(openapi.paths['/api/simulations'].post['x-lotus-status']).toBe('deprecated');
+    expect(openapi.paths['/api/analyses'].post['x-lotus-status']).toBe('deprecated');
 
     // Compare endpoint smoke check
     const cmpRes = await fetch(`${srv.url}/api/simulations/compare`, {

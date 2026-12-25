@@ -28,6 +28,45 @@ function sanitizeProfile(dbUser: NonNullable<AuthRequest['dbUser']>) {
   };
 }
 
+const RETENTION_CHECK_NEGATIVE_TTL_MS = 30_000;
+let retentionColumnsConfirmed = false;
+let retentionColumnsLastNegativeCheckMs = 0;
+let retentionColumnsCheckInFlight: Promise<boolean> | null = null;
+
+async function hasSimulationRetentionColumns(): Promise<boolean> {
+  if (retentionColumnsConfirmed) {
+    return true;
+  }
+  const now = Date.now();
+  if (
+    retentionColumnsLastNegativeCheckMs > 0 &&
+    now - retentionColumnsLastNegativeCheckMs < RETENTION_CHECK_NEGATIVE_TTL_MS
+  ) {
+    return false;
+  }
+  if (!retentionColumnsCheckInFlight) {
+    retentionColumnsCheckInFlight = (async () => {
+      const columnCheckRows = await db.execute<{ col_count: string }>(sql`
+        SELECT count(*)::text AS col_count
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'simulations'
+          AND column_name IN ('deleted_at', 'retention_expires_at')
+      `);
+      const present = Number(columnCheckRows.rows?.[0]?.col_count ?? 0) === 2;
+      if (present) {
+        retentionColumnsConfirmed = true;
+      } else {
+        retentionColumnsLastNegativeCheckMs = Date.now();
+      }
+      return present;
+    })().finally(() => {
+      retentionColumnsCheckInFlight = null;
+    });
+  }
+  return retentionColumnsCheckInFlight;
+}
+
 usersRouter.get('/profile', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser;
@@ -38,14 +77,7 @@ usersRouter.get('/profile', requireAuth, async (req: AuthRequest, res) => {
       });
     }
 
-    const columnCheckRows = await db.execute<{ col_count: string }>(sql`
-      SELECT count(*)::text AS col_count
-      FROM information_schema.columns
-      WHERE table_schema = current_schema()
-        AND table_name = 'simulations'
-        AND column_name IN ('deleted_at', 'retention_expires_at')
-    `);
-    const hasRetentionColumns = Number(columnCheckRows.rows?.[0]?.col_count ?? 0) === 2;
+    const hasRetentionColumns = await hasSimulationRetentionColumns();
 
     const simulationsWhere = hasRetentionColumns
       ? and(eq(simulations.userId, dbUser.id), activeSimulationPredicate())

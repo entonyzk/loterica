@@ -445,6 +445,23 @@ export const INITIAL_DATA_SOURCES = [
   },
 ] as const;
 
+let catalogSeedPromise: Promise<void> | null = null;
+
+/**
+ * Deduplica inicialização concorrente do catálogo e evita queries repetidas após
+ * conclusão bem-sucedida. Em caso de falha, limpa o estado e propaga o erro
+ * para permitir nova tentativa em requisições subsequentes.
+ */
+export async function ensureInitialCatalogSeededOnce(): Promise<void> {
+  if (!catalogSeedPromise) {
+    catalogSeedPromise = ensureInitialCatalogSeeded().catch((err) => {
+      catalogSeedPromise = null;
+      throw err;
+    });
+  }
+  return catalogSeedPromise;
+}
+
 export async function ensureInitialCatalogSeeded() {
   try {
     const existing = await db

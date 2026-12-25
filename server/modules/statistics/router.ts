@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
@@ -11,7 +11,7 @@ import {
   lotteryRuleVersions,
   lotteryTypes,
 } from '../../../src/db/schema.ts';
-import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
+import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
 import { selectActiveVerifiedRuleVersion } from '../../../src/modules/probabilities/rule-validity.ts';
 import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody, validateQuery } from '../../middleware/validate.ts';
@@ -79,7 +79,7 @@ const comparePeriodsBodySchema = z.object({
 });
 
 async function loadModalityForStatistics(lotteryIdParam: string) {
-  await ensureInitialCatalogSeeded();
+  await ensureInitialCatalogSeededOnce();
   const isNumeric = /^\d+$/.test(lotteryIdParam);
   const lotRows = await db
     .select()
@@ -378,6 +378,20 @@ async function saveAnalysisIfRequested(params: {
   resultSummary: Record<string, unknown>;
 }) {
   if (!params.saveToHistory || !params.req.dbUser) return;
+  const serializedParams = JSON.stringify(params.parameters);
+  const existingRows = await db
+    .select({ id: analysisHistory.id })
+    .from(analysisHistory)
+    .where(
+      and(
+        eq(analysisHistory.userId, params.req.dbUser.id),
+        eq(analysisHistory.lotteryTypeId, params.lotteryId),
+        eq(analysisHistory.analysisType, params.analysisType),
+        sql`${analysisHistory.parameters} = ${serializedParams}::jsonb`
+      )
+    )
+    .limit(1);
+  if (existingRows.length > 0) return;
   await db.insert(analysisHistory).values({
     userId: params.req.dbUser.id,
     lotteryTypeId: params.lotteryId,
@@ -416,6 +430,31 @@ async function executeStatisticsRoute(
 
   const cached = await readStatisticsCache<Record<string, unknown>>(cacheDescriptor);
   if (cached) {
+    const cachedMeta = cached.metadata as
+      | { analyzed_contests_count?: unknown; period_label?: unknown }
+      | undefined;
+    await saveAnalysisIfRequested({
+      req,
+      saveToHistory: query.saveToHistory,
+      lotteryId: lottery.id,
+      analysisType: `descriptive_statistics_${endpoint}`,
+      parameters: {
+        periodPreset: query.periodPreset,
+        startContest: query.startContest ?? null,
+        endContest: query.endContest ?? null,
+        datasetVersion: datasetVersionTag,
+      },
+      resultSummary: {
+        analyzedContestsCount:
+          typeof cachedMeta?.analyzed_contests_count === 'number'
+            ? cachedMeta.analyzed_contests_count
+            : 0,
+        periodLabel:
+          typeof cachedMeta?.period_label === 'string'
+            ? cachedMeta.period_label
+            : query.periodPreset,
+      },
+    });
     return { ...cached, cacheHit: true };
   }
 
@@ -428,7 +467,7 @@ async function executeStatisticsRoute(
     ? new Date(latestDataset.createdAt).toISOString()
     : null;
 
-  if (fetched.contests.length === 0 && !process.env.MATH_ENGINE_URL?.trim()) {
+  if (fetched.contests.length === 0) {
     return buildEmptyStatisticsResponse({
       lotteryCode: lottery.code,
       periodLabel: fetched.periodLabel,
@@ -630,6 +669,16 @@ statisticsRouter.post(
 
       const cached = await readStatisticsCache<Record<string, unknown>>(cacheDescriptor);
       if (cached) {
+        await saveAnalysisIfRequested({
+          req,
+          saveToHistory: body.saveToHistory,
+          lotteryId: lottery.id,
+          analysisType: 'descriptive_statistics_compare_periods',
+          parameters: { periods: body.periods, datasetVersion: datasetVersionTag },
+          resultSummary: {
+            periodsCount: body.periods.length,
+          },
+        });
         return res.json({ ...cached, cacheHit: true });
       }
 

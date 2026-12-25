@@ -82,8 +82,9 @@ export function getMathEngineArchitectureStatus(): MathEngineStatus {
     configuredUrl,
     timeoutMs: getMathEngineTimeoutMs(),
     availableInLocalSandbox: false,
-    reason:
-      'O ambiente padrão Node.js do Google AI Studio não inclui NumPy/SciPy/Pandas/FastAPI; o motor Python em /math_engine comunica-se via HTTP em MATH_ENGINE_URL.',
+    reason: configuredUrl
+      ? 'Microsserviço Python configurado via MATH_ENGINE_URL (disponibilidade em tempo de execução não é sondada por /api/health; valide diretamente o endpoint /health do motor Python).'
+      : 'MATH_ENGINE_URL não configurada neste ambiente; o motor matemático Python em /math_engine exige execução externa (FastAPI + NumPy/SciPy/Pandas).',
   };
 }
 

@@ -9,9 +9,9 @@ export function buildOpenApiSpec() {
     openapi: '3.1.0',
     info: {
       title: 'LOTUS AI REST API',
-      version: '4.0.0-stage4',
+      version: '5.5.1-stage5.5',
       description:
-        'Contratos REST da plataforma LOTUS AI (Etapa 4 — Ingestão Histórica, Proveniência e Estatística Descritiva). Rotas implementadas e rotas planejadas (Etapa 5+) estão explicitamente distinguidas via `x-lotus-status`.',
+        'Contratos REST da plataforma LOTUS AI (Etapa 5.5.1 — Ingestão Histórica, Estatística Descritiva, Motor Monte Carlo, Laboratório de Cenários e Histórico Persistente). Rotas implementadas e rotas legadas descontinuadas (501) estão explicitamente distinguidas via `x-lotus-status` e `deprecated`.',
     },
     servers: [
       {
@@ -529,29 +529,182 @@ export function buildOpenApiSpec() {
           },
         },
       },
+      '/api/simulations/history': {
+        post: {
+          summary: 'Etapa 5.4 — Salvar execução de simulação no histórico persistente a partir de recibo válido',
+          description:
+            'Requer autenticação Firebase. Consome recibo verificado pertencente ao usuário autenticado, revalida hashes/limites no servidor, aplica cota ativa por usuário e remove o recibo após commit bem-sucedido.',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['engineExecutionId'],
+                  additionalProperties: false,
+                  properties: {
+                    engineExecutionId: { type: 'string', minLength: 1, maxLength: 160 },
+                    title: { type: ['string', 'null'], maxLength: 160 },
+                    notes: { type: ['string', 'null'], maxLength: 2000 },
+                    parentPublicId: { type: ['string', 'null'], format: 'uuid' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': { description: 'Simulação persistida no histórico com resumo e metadados de integridade' },
+            '400': { description: 'Payload inválido' },
+            '401': { description: 'Não autenticado' },
+            '403': { description: 'Recibo pertencente a outro usuário ou conta suspensa' },
+            '404': { description: 'Recibo, modalidade ou simulação pai não encontrada' },
+            '409': { description: 'Execução duplicada no histórico ou cota ativa atingida' },
+            '410': { description: 'Recibo expirado (TTL de 10 minutos)' },
+            '413': { description: 'Payload excede o limite máximo permitido' },
+            '503': { description: 'Armazenamento compartilhado de recibos indisponível' },
+          },
+        },
+        get: {
+          summary: 'Etapa 5.4 — Listar histórico persistente de simulações do usuário autenticado',
+          description:
+            'Retorna apenas simulações ativas pertencentes ao usuário autenticado com paginação por cursor e filtros opcionais.',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          parameters: [
+            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 } },
+            { name: 'cursor', in: 'query', schema: { type: 'string', maxLength: 300 } },
+            { name: 'lotteryCode', in: 'query', schema: { type: 'string', maxLength: 80 } },
+            {
+              name: 'simulationKind',
+              in: 'query',
+              schema: { type: 'string', enum: ['monte_carlo', 'compare', 'scenario_lab'] },
+            },
+            { name: 'fromDate', in: 'query', schema: { type: 'string', format: 'date-time' } },
+            { name: 'toDate', in: 'query', schema: { type: 'string', format: 'date-time' } },
+            { name: 'search', in: 'query', schema: { type: 'string', maxLength: 120 } },
+          ],
+          responses: {
+            '200': { description: 'Lista paginada ({ items, nextCursor, hasMore, limit })' },
+            '400': { description: 'Filtros ou cursor inválidos' },
+            '401': { description: 'Não autenticado' },
+          },
+        },
+      },
+      '/api/simulations/history/compare': {
+        post: {
+          summary: 'Etapa 5.4 — Comparar de 2 a 5 simulações salvas do usuário autenticado',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['publicIds'],
+                  additionalProperties: false,
+                  properties: {
+                    publicIds: {
+                      type: 'array',
+                      minItems: 2,
+                      maxItems: 5,
+                      items: { type: 'string', format: 'uuid' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Comparativo de integridade, parâmetros e resultados entre simulações' },
+            '400': { description: 'Lista de IDs inválida' },
+            '401': { description: 'Não autenticado' },
+            '404': { description: 'Uma ou mais simulações não encontradas ou não pertencentes ao usuário' },
+            '409': { description: 'Divergência de integridade ou projeção determinística indisponível' },
+          },
+        },
+      },
+      '/api/simulations/history/{publicId}': {
+        get: {
+          summary: 'Etapa 5.4 — Obter detalhes completos e verificação de integridade de uma simulação salva',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          parameters: [{ name: 'publicId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: {
+            '200': { description: 'Detalhes da simulação com payload completo e status de integridade' },
+            '400': { description: 'publicId inválido' },
+            '401': { description: 'Não autenticado' },
+            '404': { description: 'Simulação não encontrada ou excluída' },
+            '409': { description: 'Violação de integridade detectada no payload persistido' },
+          },
+        },
+        patch: {
+          summary: 'Etapa 5.4 — Atualizar metadados editáveis (title e notes) de uma simulação salva',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          parameters: [{ name: 'publicId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    title: { type: ['string', 'null'], maxLength: 160 },
+                    notes: { type: ['string', 'null'], maxLength: 2000 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Resumo atualizado da simulação' },
+            '400': { description: 'Payload ou publicId inválido' },
+            '401': { description: 'Não autenticado' },
+            '404': { description: 'Simulação não encontrada ou excluída' },
+          },
+        },
+        delete: {
+          summary: 'Etapa 5.4 — Exclusão lógica (soft delete) de uma simulação salva',
+          'x-lotus-status': 'implemented',
+          security: [{ BearerFirebaseJWT: [] }],
+          parameters: [{ name: 'publicId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+          responses: {
+            '200': { description: 'Confirmação de exclusão lógica ({ publicId, status: "deleted", deletedAt })' },
+            '400': { description: 'publicId inválido' },
+            '401': { description: 'Não autenticado' },
+            '404': { description: 'Simulação não encontrada ou já excluída' },
+          },
+        },
+      },
       '/api/simulations': {
         post: {
-          summary: 'Submissão de simulação Monte Carlo com semente reproduzível (Planejado — Etapa 5)',
-          'x-lotus-status': 'planned',
+          summary: 'Rota legada descontinuada — utilize /api/simulations/monte-carlo, /api/simulations/compare ou /api/simulations/history',
+          deprecated: true,
+          'x-lotus-status': 'deprecated',
           security: [{ BearerFirebaseJWT: [] }],
           responses: {
-            '501': { description: 'Endpoint planejado para Etapa 5' },
+            '501': { description: 'Rota legada mantida apenas para retorno explícito de descontinuação' },
           },
         },
       },
       '/api/analyses': {
         post: {
-          summary: 'Execução unificada de backtesting e simulações (Planejado — Etapa 5)',
-          'x-lotus-status': 'planned',
+          summary: 'Rota legada descontinuada — utilize /api/statistics/{lotteryId} ou /api/simulations/monte-carlo',
+          deprecated: true,
+          'x-lotus-status': 'deprecated',
           security: [{ BearerFirebaseJWT: [] }],
           responses: {
-            '501': { description: 'Endpoint planejado para Etapa 5' },
+            '501': { description: 'Rota legada mantida apenas para retorno explícito de descontinuação' },
           },
         },
       },
     },
     'x-lotus-architecture': {
-      stage: 'Etapa 4',
+      stage: 'Etapa 5.5.1',
       axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
       mathEngine: getMathEngineArchitectureStatus(),
       geminiConfigured: isGeminiConfigured(),

@@ -460,6 +460,10 @@ export function buildScenarioLabReceipt(params: {
   };
 }
 
+function buildCompositeReceiptKey(userId: number, engineExecutionId: string): string {
+  return `${userId}:${engineExecutionId}`;
+}
+
 export class SimulationExecutionReceiptStore {
   private readonly entries = new Map<string, SimulationExecutionReceipt>();
   private readonly ttlMs: number;
@@ -500,10 +504,11 @@ export class SimulationExecutionReceiptStore {
       };
     }
 
-    const existing = this.entries.get(receipt.engineExecutionId);
+    const compositeKey = buildCompositeReceiptKey(receipt.userId, receipt.engineExecutionId);
+    const existing = this.entries.get(compositeKey);
     if (existing) {
       this.totalBytes = Math.max(0, this.totalBytes - existing.estimatedBytes);
-      this.entries.delete(receipt.engineExecutionId);
+      this.entries.delete(compositeKey);
     }
 
     while (
@@ -531,7 +536,7 @@ export class SimulationExecutionReceiptStore {
       derivedSeeds: receipt.derivedSeeds ? deepCloneJson(receipt.derivedSeeds) : null,
     };
 
-    this.entries.set(storedReceipt.engineExecutionId, storedReceipt);
+    this.entries.set(compositeKey, storedReceipt);
     this.totalBytes += storedReceipt.estimatedBytes;
 
     return {
@@ -547,15 +552,21 @@ export class SimulationExecutionReceiptStore {
     uid: string
   ): ReceiptLookupResult {
     const nowMs = this.nowFn();
-    const entry = this.entries.get(engineExecutionId);
+    const compositeKey = buildCompositeReceiptKey(userId, engineExecutionId);
+    const entry = this.entries.get(compositeKey);
     if (!entry) {
       this.purgeExpired(nowMs);
+      for (const other of this.entries.values()) {
+        if (other.engineExecutionId === engineExecutionId) {
+          return { status: 'owner_mismatch' };
+        }
+      }
       return { status: 'not_found' };
     }
 
     if (nowMs >= entry.expiresAtMs) {
       this.totalBytes = Math.max(0, this.totalBytes - entry.estimatedBytes);
-      this.entries.delete(engineExecutionId);
+      this.entries.delete(compositeKey);
       return { status: 'expired' };
     }
 
@@ -564,8 +575,8 @@ export class SimulationExecutionReceiptStore {
     }
 
     // Refresh insertion order for LRU eviction behavior without extending TTL.
-    this.entries.delete(engineExecutionId);
-    this.entries.set(engineExecutionId, entry);
+    this.entries.delete(compositeKey);
+    this.entries.set(compositeKey, entry);
 
     return {
       status: 'found',
@@ -581,12 +592,26 @@ export class SimulationExecutionReceiptStore {
     };
   }
 
-  public delete(engineExecutionId: string): boolean {
-    const entry = this.entries.get(engineExecutionId);
+  public deleteForUser(engineExecutionId: string, userId: number, uid: string): boolean {
+    const compositeKey = buildCompositeReceiptKey(userId, engineExecutionId);
+    const entry = this.entries.get(compositeKey);
     if (!entry) return false;
+    if (entry.userId !== userId || entry.uid !== uid) return false;
     this.totalBytes = Math.max(0, this.totalBytes - entry.estimatedBytes);
-    this.entries.delete(engineExecutionId);
+    this.entries.delete(compositeKey);
     return true;
+  }
+
+  public delete(engineExecutionId: string): boolean {
+    let removed = false;
+    for (const [key, entry] of this.entries) {
+      if (entry.engineExecutionId === engineExecutionId) {
+        this.totalBytes = Math.max(0, this.totalBytes - entry.estimatedBytes);
+        this.entries.delete(key);
+        removed = true;
+      }
+    }
+    return removed;
   }
 
   public clear(): void {

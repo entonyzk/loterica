@@ -638,6 +638,19 @@ export async function saveSimulationToHistory(
     throw error;
   }
 
+  // F-14: Remove o recibo efêmero estritamente APÓS commit confirmado da transação.
+  // Se a transação falhar ou sofrer rollback, o recibo permanece preservado para retry.
+  if (typeof receiptStore.deleteForUser === 'function') {
+    try {
+      await receiptStore.deleteForUser(receipt.engineExecutionId, user.id, user.uid);
+    } catch (cleanupError) {
+      console.warn(
+        '[history-service] Post-commit receipt cleanup failed (simulation was already persisted):',
+        cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
+      );
+    }
+  }
+
   return insertedSummary;
 }
 

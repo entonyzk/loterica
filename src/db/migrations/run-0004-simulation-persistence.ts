@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Pool, PoolClient } from 'pg';
 
 export const MIGRATION_0004_KEY = '0004_etapa5_simulation_persistence';
@@ -566,11 +567,15 @@ async function runCli(): Promise<void> {
   }
 }
 
+export function isDirectExecutionPath(argv1: string | undefined, moduleUrl: string): boolean {
+  if (!argv1) return false;
+  return path.resolve(argv1) === path.resolve(fileURLToPath(moduleUrl));
+}
+
 const isDirectExecution =
   typeof process !== 'undefined' &&
   Array.isArray(process.argv) &&
-  process.argv[1] !== undefined &&
-  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+  isDirectExecutionPath(process.argv[1], import.meta.url);
 
 if (isDirectExecution) {
   runCli().catch((err) => {

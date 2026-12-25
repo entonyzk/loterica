@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
 import { auditLogs, dataSources } from '../../../src/db/schema.ts';
-import { ensureInitialCatalogSeeded } from '../../../src/db/seed-catalog.ts';
+import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/validate.ts';
 import {
@@ -32,7 +32,7 @@ adminRouter.use(requireAuth, requireRole(['admin', 'super_admin']));
 
 adminRouter.get('/data-sources', async (req: AuthRequest, res) => {
   try {
-    await ensureInitialCatalogSeeded();
+    await ensureInitialCatalogSeededOnce();
     const sources = await db.select().from(dataSources).orderBy(asc(dataSources.id));
 
     await db.insert(auditLogs).values({

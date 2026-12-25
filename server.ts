@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import {
   buildEnvironmentDiagnostics,
   buildSanitizedMathEngineHealth,
+  isBootstrapAdminEmailConfigured,
+  resolveLogLevel,
 } from './server/config/environment-diagnostics.ts';
 import {
   CorsForbiddenError,
@@ -92,6 +94,11 @@ export function createApp() {
         isolatedFromMathCalculations: true,
       },
       environmentSummary: diagnostics.summary,
+      runtimeConfig: {
+        logLevel: resolveLogLevel(),
+        bootstrapAdminEmailConfigured: isBootstrapAdminEmailConfigured(),
+        corsOriginsConfigured: Boolean(process.env.CORS_ORIGIN?.trim()),
+      },
       services: diagnostics.services,
     });
   });

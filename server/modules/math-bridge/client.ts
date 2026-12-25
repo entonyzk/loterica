@@ -513,12 +513,15 @@ export function resolvePythonBaseUrl(): string {
   }
   try {
     const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Protocolo não suportado');
+    }
     return parsed.toString().replace(/\/+$/, '');
   } catch (err) {
     throw new MathEngineError(
       'MATH_ENGINE_INVALID_URL',
-      500,
-      'Configuração MATH_ENGINE_URL inválida no servidor.',
+      503,
+      'Configuração MATH_ENGINE_URL inválida no servidor (use http:// ou https://).',
       { cause: err }
     );
   }

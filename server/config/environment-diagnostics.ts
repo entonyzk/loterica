@@ -5,8 +5,24 @@ import {
   resolveDatabaseCredentials,
 } from '../../src/db/index.ts';
 import { isGeminiConfigured } from '../modules/ai/gemini-service.ts';
-import { getMathEngineArchitectureStatus } from '../modules/math-bridge/client.ts';
+import {
+  getMathEngineArchitectureStatus,
+  getMathEngineSimulationTimeoutMs,
+} from '../modules/math-bridge/client.ts';
 import { resolvePythonServiceToken } from '../modules/math-bridge/service-auth.ts';
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+const VALID_LOG_LEVELS = new Set<LogLevel>(['debug', 'info', 'warn', 'error']);
+
+export function resolveLogLevel(): LogLevel {
+  const raw = process.env.LOG_LEVEL?.trim().toLowerCase() ?? '';
+  return VALID_LOG_LEVELS.has(raw as LogLevel) ? (raw as LogLevel) : 'info';
+}
+
+export function isBootstrapAdminEmailConfigured(): boolean {
+  return Boolean(process.env.BOOTSTRAP_ADMIN_EMAIL?.trim());
+}
 
 export type ServiceConnectionState =
   | 'ready'
@@ -33,6 +49,7 @@ export interface SanitizedMathEngineHealth {
   configured: boolean;
   authTokenConfigured: boolean;
   timeoutMs: number;
+  simulationTimeoutMs: number;
   availableInLocalSandbox: boolean;
   reason: string;
 }
@@ -104,6 +121,7 @@ export function buildSanitizedMathEngineHealth(): SanitizedMathEngineHealth {
     configured: Boolean(raw.configuredUrl && isValidHttpUrl(raw.configuredUrl)),
     authTokenConfigured: tokenResolution.ok,
     timeoutMs: raw.timeoutMs,
+    simulationTimeoutMs: getMathEngineSimulationTimeoutMs(),
     availableInLocalSandbox: raw.availableInLocalSandbox,
     reason: raw.reason,
   };
@@ -225,10 +243,16 @@ export function buildEnvironmentDiagnostics(): {
       state: 'ready',
       configured: true,
       requiredForUiStartup: false,
-      requiredEnvVars: ['PORT (opcional, padrão 3000)', 'NODE_ENV (opcional)'],
+      requiredEnvVars: [
+        'PORT (opcional, padrão 3000)',
+        'CORS_ORIGIN (opcional; mesma origem já é aceita)',
+        'LOG_LEVEL (opcional, padrão info)',
+        'BOOTSTRAP_ADMIN_EMAIL (opcional)',
+      ],
       missingEnvVars: [],
       affectedFeatures: ['Servidor de interface, /api/health e OpenAPI'],
-      configurationInstruction: 'Nenhuma variável obrigatória em desenvolvimento local (usa porta 3000 por padrão).',
+      configurationInstruction:
+        'Nenhuma variável obrigatória em desenvolvimento local (usa porta 3000, LOG_LEVEL=info e aceita a origem real do próprio aplicativo).',
     },
     {
       id: 'postgresql',
@@ -286,7 +310,12 @@ export function buildEnvironmentDiagnostics(): {
       state: mathState,
       configured: mathConfigured,
       requiredForUiStartup: false,
-      requiredEnvVars: ['MATH_ENGINE_URL', 'MATH_ENGINE_INTERNAL_TOKEN'],
+      requiredEnvVars: [
+        'MATH_ENGINE_URL',
+        'MATH_ENGINE_INTERNAL_TOKEN',
+        'MATH_ENGINE_TIMEOUT_MS (opcional, padrão 5000)',
+        'MATH_ENGINE_SIMULATION_TIMEOUT_MS (opcional, padrão 30000)',
+      ],
       missingEnvVars: mathMissing,
       affectedFeatures: [
         'Cálculos probabilísticos especializados',
@@ -295,7 +324,7 @@ export function buildEnvironmentDiagnostics(): {
         'Simulações Monte Carlo e Laboratório de Cenários',
       ],
       configurationInstruction:
-        'Inicie o serviço em /math_engine e defina MATH_ENGINE_URL e MATH_ENGINE_INTERNAL_TOKEN (mínimo 32 caracteres, idêntico ao serviço Python) exclusivamente no servidor.',
+        'Inicie o serviço em /math_engine e defina MATH_ENGINE_URL e MATH_ENGINE_INTERNAL_TOKEN (mínimo 32 caracteres, idêntico ao serviço Python) exclusivamente no servidor. Timeouts padrão: 5000ms e 30000ms.',
       note: mathNote,
     },
   ];

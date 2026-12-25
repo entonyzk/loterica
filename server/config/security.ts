@@ -18,7 +18,7 @@ export function getAllowedOrigins(isProd: boolean): string[] {
   const configured = (process.env.CORS_ORIGIN ?? '')
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+    .filter((o) => Boolean(o) && o !== 'MY_APP_URL');
 
   const appUrl = process.env.APP_URL?.trim();
   const validAppUrl =
@@ -40,13 +40,35 @@ export function getAllowedOrigins(isProd: boolean): string[] {
   );
 }
 
+function collectSameOriginHosts(req: Request): string[] {
+  const hosts = new Set<string>();
+  const directHost = req.get('host')?.trim();
+  if (directHost) {
+    hosts.add(directHost);
+  }
+
+  // Aceita X-Forwarded-Host somente quando Express trust proxy está habilitado
+  if (req.app?.get('trust proxy')) {
+    const forwardedRaw = req.get('x-forwarded-host');
+    const firstHop = forwardedRaw?.split(',')[0]?.trim();
+    if (firstHop && /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(firstHop)) {
+      hosts.add(firstHop);
+    }
+  }
+
+  const protocol = req.protocol || 'http';
+  const origins: string[] = [];
+  for (const h of hosts) {
+    origins.push(`${protocol}://${h}`, `https://${h}`);
+  }
+  return Array.from(new Set(origins));
+}
+
 export function buildCorsOptionsDelegate(isProd: boolean): CorsOptionsDelegate<Request> {
   const allowedOrigins = getAllowedOrigins(isProd);
 
   return (req, callback) => {
-    const host = req.get('host');
-    const protocol = req.protocol || 'http';
-    const sameOriginHost = host ? [`${protocol}://${host}`, `https://${host}`] : [];
+    const sameOriginHost = collectSameOriginHosts(req);
 
     const options: CorsOptions = {
       origin(requestOrigin, originCb) {

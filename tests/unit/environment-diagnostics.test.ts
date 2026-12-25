@@ -11,7 +11,16 @@ import { createApp } from '../../server.ts';
 import {
   buildEnvironmentDiagnostics,
   buildSanitizedMathEngineHealth,
+  resolveLogLevel,
 } from '../../server/config/environment-diagnostics.ts';
+import {
+  MathEngineError,
+  buildPythonServiceAuthHeaders,
+  checkPythonEngineHealth,
+  getMathEngineSimulationTimeoutMs,
+  getMathEngineTimeoutMs,
+  resolvePythonBaseUrl,
+} from '../../server/modules/math-bridge/client.ts';
 import { DatabaseNotConfiguredError, createPool, isDatabaseUnavailableError } from '../../src/db/index.ts';
 import { OverviewDashboard } from '../../src/modules/ui/OverviewDashboard.tsx';
 
@@ -224,5 +233,106 @@ describe('Etapa 5.5.1-C — Diagnóstico de ambiente e inicialização sem servi
     expect(
       screen.getByText('Banco de dados PostgreSQL não configurado neste ambiente.')
     ).toBeInTheDocument();
+  });
+
+  it('aplica defaults de LOG_LEVEL=info, timeouts 5000/30000 e não expõe BOOTSTRAP_ADMIN_EMAIL', async () => {
+    vi.stubEnv('LOG_LEVEL', '');
+    expect(resolveLogLevel()).toBe('info');
+    vi.stubEnv('LOG_LEVEL', 'invalido');
+    expect(resolveLogLevel()).toBe('info');
+    vi.stubEnv('LOG_LEVEL', 'WARN');
+    expect(resolveLogLevel()).toBe('warn');
+
+    vi.stubEnv('MATH_ENGINE_TIMEOUT_MS', '');
+    vi.stubEnv('MATH_ENGINE_SIMULATION_TIMEOUT_MS', '');
+    expect(getMathEngineTimeoutMs()).toBe(5000);
+    expect(getMathEngineSimulationTimeoutMs()).toBe(30000);
+
+    const bootstrapCanary = 'admin-canary@internal.example';
+    vi.stubEnv('NODE_ENV', 'development');
+    vi.stubEnv('BOOTSTRAP_ADMIN_EMAIL', bootstrapCanary);
+    vi.stubEnv('CORS_ORIGIN', '');
+
+    const srv = await startTempServer();
+    try {
+      const res = await fetch(`${srv.baseUrl}/api/health`);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).not.toContain(bootstrapCanary);
+      const json = JSON.parse(text);
+      expect(json.runtimeConfig.logLevel).toBe('warn');
+      expect(json.runtimeConfig.bootstrapAdminEmailConfigured).toBe(true);
+      expect(json.runtimeConfig.corsOriginsConfigured).toBe(false);
+      expect(json.mathEngine.timeoutMs).toBe(5000);
+      expect(json.mathEngine.simulationTimeoutMs).toBe(30000);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('CORS aceita origem real via X-Forwarded-Host com trust proxy e bloqueia origens externas com 403', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('CORS_ORIGIN', '');
+    vi.stubEnv('APP_URL', '');
+
+    const srv = await startTempServer();
+    try {
+      const appOrigin = 'https://ais-dev-example.us-east1.run.app';
+      const sameOriginRes = await fetch(`${srv.baseUrl}/api/health`, {
+        headers: {
+          Origin: appOrigin,
+          'X-Forwarded-Host': 'ais-dev-example.us-east1.run.app',
+          'X-Forwarded-Proto': 'https',
+        },
+      });
+      expect(sameOriginRes.status).toBe(200);
+      expect(sameOriginRes.headers.get('access-control-allow-origin')).toBe(appOrigin);
+
+      const blockedRes = await fetch(`${srv.baseUrl}/api/health`, {
+        headers: {
+          Origin: 'https://evil.example.com',
+          'X-Forwarded-Host': 'ais-dev-example.us-east1.run.app',
+          'X-Forwarded-Proto': 'https',
+        },
+      });
+      expect(blockedRes.status).toBe(403);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('operações do motor Python retornam HTTP 503 explícito sem MATH_ENGINE_URL ou MATH_ENGINE_INTERNAL_TOKEN', async () => {
+    vi.stubEnv('MATH_ENGINE_URL', '');
+    vi.stubEnv('MATH_ENGINE_INTERNAL_TOKEN', '');
+
+    expect(() => resolvePythonBaseUrl()).toThrow(MathEngineError);
+    try {
+      resolvePythonBaseUrl();
+    } catch (err) {
+      expect((err as MathEngineError).statusCode).toBe(503);
+      expect((err as MathEngineError).code).toBe('MATH_ENGINE_NOT_CONFIGURED');
+    }
+
+    vi.stubEnv('MATH_ENGINE_URL', 'ftp://invalido.local');
+    try {
+      resolvePythonBaseUrl();
+    } catch (err) {
+      expect((err as MathEngineError).statusCode).toBe(503);
+      expect((err as MathEngineError).code).toBe('MATH_ENGINE_INVALID_URL');
+    }
+
+    vi.stubEnv('MATH_ENGINE_URL', 'https://math-engine.example.com');
+    try {
+      buildPythonServiceAuthHeaders();
+    } catch (err) {
+      expect((err as MathEngineError).statusCode).toBe(503);
+      expect((err as MathEngineError).code).toBe('MATH_ENGINE_AUTH_NOT_CONFIGURED');
+    }
+
+    vi.stubEnv('MATH_ENGINE_URL', '');
+    await expect(checkPythonEngineHealth()).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'MATH_ENGINE_NOT_CONFIGURED',
+    });
   });
 });

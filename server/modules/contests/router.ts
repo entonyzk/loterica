@@ -1,7 +1,12 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
-import { db } from '../../../src/db/index.ts';
+import {
+  DatabaseNotConfiguredError,
+  db,
+  hasDatabaseCredentials,
+  isDatabaseUnavailableError,
+} from '../../../src/db/index.ts';
 import {
   contests,
   dataSources,
@@ -133,6 +138,18 @@ contestsRouter.get('/', validateQuery(listContestsSchema), async (req, res) => {
       items: enriched,
     });
   } catch (error) {
+    if (error instanceof DatabaseNotConfiguredError || !hasDatabaseCredentials()) {
+      return res.status(503).json({
+        error: 'DATABASE_NOT_CONFIGURED',
+        message: 'Banco de dados PostgreSQL não configurado neste ambiente.',
+      });
+    }
+    if (isDatabaseUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'DATABASE_UNAVAILABLE',
+        message: 'Banco de dados PostgreSQL temporariamente indisponível.',
+      });
+    }
     console.error('Failed to list contests:', error);
     return res.status(500).json({
       error: 'DATABASE_ERROR',
@@ -192,6 +209,18 @@ contestsRouter.get('/:id', async (req, res) => {
       prizeTiers: tiers.sort((a, b) => a.tierOrder - b.tierOrder),
     });
   } catch (error) {
+    if (error instanceof DatabaseNotConfiguredError || !hasDatabaseCredentials()) {
+      return res.status(503).json({
+        error: 'DATABASE_NOT_CONFIGURED',
+        message: 'Banco de dados PostgreSQL não configurado neste ambiente.',
+      });
+    }
+    if (isDatabaseUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'DATABASE_UNAVAILABLE',
+        message: 'Banco de dados PostgreSQL temporariamente indisponível.',
+      });
+    }
     console.error('Failed to fetch contest details:', error);
     return res.status(500).json({
       error: 'DATABASE_ERROR',

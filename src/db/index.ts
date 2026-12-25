@@ -106,6 +106,47 @@ export function assertTestDatabaseReady(): {
   };
 }
 
+export class DatabaseNotConfiguredError extends Error {
+  public readonly statusCode = 503;
+  public readonly code = 'DATABASE_NOT_CONFIGURED';
+  public readonly missingVars: string[];
+
+  constructor(missingVars: string[]) {
+    super(
+      `Banco de dados PostgreSQL não configurado. Variáveis ausentes: ${missingVars.join(', ')}.`
+    );
+    this.name = 'DatabaseNotConfiguredError';
+    this.missingVars = missingVars;
+  }
+}
+
+export function isDatabaseUnavailableError(error: unknown): boolean {
+  if (error instanceof DatabaseNotConfiguredError) return true;
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof candidate.code === 'string' ? candidate.code : '';
+  if (
+    code === 'DATABASE_NOT_CONFIGURED' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ECONNRESET' ||
+    code === '57P01' ||
+    code === '57P03' ||
+    code === '08001' ||
+    code === '08006' ||
+    code === '28P01' ||
+    code === '3D000'
+  ) {
+    return true;
+  }
+  if (candidate.cause && candidate.cause !== error) {
+    return isDatabaseUnavailableError(candidate.cause);
+  }
+  return false;
+}
+
 export function hasDatabaseCredentials(): boolean {
   const creds = resolveDatabaseCredentials();
   if (!creds.host || !creds.user || !creds.password || !creds.database) {
@@ -118,10 +159,19 @@ export function hasDatabaseCredentials(): boolean {
 }
 
 export const createPool = () => {
-  const creds =
-    process.env.NODE_ENV === 'test'
-      ? assertTestDatabaseReady()
-      : resolveDatabaseCredentials();
+  const isTestEnv = process.env.NODE_ENV === 'test';
+  const creds = isTestEnv ? assertTestDatabaseReady() : resolveDatabaseCredentials();
+
+  if (!isTestEnv) {
+    const missing: string[] = [];
+    if (!creds.host) missing.push('SQL_HOST');
+    if (!creds.database) missing.push('SQL_DB_NAME');
+    if (!creds.user) missing.push('SQL_USER');
+    if (!creds.password) missing.push('SQL_PASSWORD');
+    if (missing.length > 0) {
+      throw new DatabaseNotConfiguredError(missing);
+    }
+  }
 
   const poolKey = `${process.env.NODE_ENV ?? 'default'}|${creds.host ?? ''}|${creds.database ?? ''}|${creds.user ?? ''}`;
 

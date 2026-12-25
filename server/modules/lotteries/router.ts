@@ -1,7 +1,12 @@
 import { asc, eq } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
-import { db } from '../../../src/db/index.ts';
+import {
+  DatabaseNotConfiguredError,
+  db,
+  hasDatabaseCredentials,
+  isDatabaseUnavailableError,
+} from '../../../src/db/index.ts';
 import {
   lotteryRuleVersions,
   lotteryTariffVersions,
@@ -104,6 +109,18 @@ lotteriesRouter.get('/', validateQuery(listQuerySchema), async (req, res) => {
       items,
     });
   } catch (error) {
+    if (error instanceof DatabaseNotConfiguredError || !hasDatabaseCredentials()) {
+      return res.status(503).json({
+        error: 'DATABASE_NOT_CONFIGURED',
+        message: 'Banco de dados PostgreSQL não configurado neste ambiente.',
+      });
+    }
+    if (isDatabaseUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'DATABASE_UNAVAILABLE',
+        message: 'Banco de dados PostgreSQL temporariamente indisponível.',
+      });
+    }
     console.error('Failed to list lotteries:', error);
     return res.status(500).json({
       error: 'DATABASE_ERROR',
@@ -191,6 +208,18 @@ lotteriesRouter.get('/:id', async (req, res) => {
       tariffVersions,
     });
   } catch (error) {
+    if (error instanceof DatabaseNotConfiguredError || !hasDatabaseCredentials()) {
+      return res.status(503).json({
+        error: 'DATABASE_NOT_CONFIGURED',
+        message: 'Banco de dados PostgreSQL não configurado neste ambiente.',
+      });
+    }
+    if (isDatabaseUnavailableError(error)) {
+      return res.status(503).json({
+        error: 'DATABASE_UNAVAILABLE',
+        message: 'Banco de dados PostgreSQL temporariamente indisponível.',
+      });
+    }
     console.error('Failed to get lottery details:', error);
     return res.status(500).json({
       error: 'DATABASE_ERROR',

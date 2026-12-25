@@ -16,6 +16,26 @@ export type NavSectionId =
   | 'conta'
   | 'admin';
 
+type ServiceConnectionState =
+  | 'ready'
+  | 'configured'
+  | 'partial'
+  | 'not_configured'
+  | 'misconfigured';
+
+interface ServiceDiagnostic {
+  id: 'frontend' | 'backend' | 'postgresql' | 'firebase' | 'gemini' | 'math_engine';
+  name: string;
+  state: ServiceConnectionState;
+  configured: boolean;
+  requiredForUiStartup: boolean;
+  requiredEnvVars: string[];
+  missingEnvVars: string[];
+  affectedFeatures: string[];
+  configurationInstruction: string;
+  note?: string;
+}
+
 interface HealthSummary {
   status: string;
   stage: string;
@@ -23,7 +43,8 @@ interface HealthSummary {
   axiom: string;
   mathEngine: {
     mode: string;
-    configuredUrl: string | null;
+    configured?: boolean;
+    authTokenConfigured?: boolean;
     availableInLocalSandbox: boolean;
     reason: string;
   };
@@ -32,6 +53,14 @@ interface HealthSummary {
     configured: boolean;
     isolatedFromMathCalculations: boolean;
   };
+  environmentSummary?: {
+    uiCanStart: boolean;
+    backendOperational: boolean;
+    optionalServicesConfigured: number;
+    optionalServicesTotal: number;
+    missingExternalServices: string[];
+  };
+  services?: ServiceDiagnostic[];
 }
 
 interface LatestContestPreview {
@@ -42,6 +71,14 @@ interface LatestContestPreview {
   validationStatus: string;
   numbers: number[];
 }
+
+const SERVICE_STATE_META: Record<ServiceConnectionState, { label: string; className: string }> = {
+  ready: { label: 'Pronto', className: 'text-emerald-400' },
+  configured: { label: 'Configurado', className: 'text-[#E5C158]' },
+  partial: { label: 'Parcial', className: 'text-amber-300' },
+  not_configured: { label: 'Não configurado', className: 'text-neutral-300' },
+  misconfigured: { label: 'Configuração inválida', className: 'text-red-300' },
+};
 
 interface OverviewDashboardProps {
   onNavigate: (section: NavSectionId) => void;
@@ -116,28 +153,64 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
   const [contestsCount, setContestsCount] = useState<number | null>(null);
   const [latestContests, setLatestContests] = useState<LatestContestPreview[]>([]);
   const [health, setHealth] = useState<HealthSummary | null>(null);
+  const [databaseMessage, setDatabaseMessage] = useState<string | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     async function loadOverview() {
-      try {
-        const [lotRes, conRes, healthRes] = await Promise.all([
-          fetch('/api/lotteries'),
-          fetch('/api/contests?limit=5'),
-          fetch('/api/health'),
-        ]);
-        if (!lotRes.ok || !conRes.ok || !healthRes.ok) {
-          throw new Error('Falha ao consultar APIs da fundação.');
-        }
-        const [lotJson, conJson, healthJson] = await Promise.all([
-          lotRes.json(),
-          conRes.json(),
-          healthRes.json(),
-        ]);
+      const [healthResult, lotResult, conResult] = await Promise.allSettled([
+        fetch('/api/health').then(async (res) => {
+          if (!res.ok) throw new Error('Diagnóstico de ambiente indisponível.');
+          return (await res.json()) as HealthSummary;
+        }),
+        fetch('/api/lotteries').then(async (res) => {
+          const body = await res.json().catch(() => null);
+          if (!res.ok) {
+            return {
+              ok: false as const,
+              status: res.status,
+              error: body?.error as string | undefined,
+              message:
+                (body?.message as string | undefined) ??
+                'PostgreSQL indisponível para consultar modalidades.',
+            };
+          }
+          return { ok: true as const, data: body };
+        }),
+        fetch('/api/contests?limit=5').then(async (res) => {
+          const body = await res.json().catch(() => null);
+          if (!res.ok) {
+            return {
+              ok: false as const,
+              status: res.status,
+              error: body?.error as string | undefined,
+              message:
+                (body?.message as string | undefined) ??
+                'PostgreSQL indisponível para consultar concursos.',
+            };
+          }
+          return { ok: true as const, data: body };
+        }),
+      ]);
 
-        if (!active) return;
+      if (!active) return;
+
+      let dbNotice: string | null = null;
+      if (healthResult.status === 'fulfilled') {
+        setHealth(healthResult.value);
+        setHealthError(null);
+      } else {
+        setHealthError(
+          healthResult.reason instanceof Error
+            ? healthResult.reason.message
+            : 'Não foi possível carregar o diagnóstico de ambiente.'
+        );
+      }
+
+      if (lotResult.status === 'fulfilled' && lotResult.value.ok) {
+        const lotJson = lotResult.value.data;
         setLotteriesCount(lotJson.total ?? 0);
         const eventsTotal = Array.isArray(lotJson.items)
           ? lotJson.items.reduce(
@@ -147,15 +220,30 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
             )
           : 0;
         setSpecialEventsCount(eventsTotal);
+      } else {
+        setLotteriesCount(null);
+        setSpecialEventsCount(null);
+        if (lotResult.status === 'fulfilled' && !lotResult.value.ok) {
+          dbNotice = lotResult.value.message;
+        } else {
+          dbNotice = 'Não foi possível consultar o banco PostgreSQL neste ambiente.';
+        }
+      }
+
+      if (conResult.status === 'fulfilled' && conResult.value.ok) {
+        const conJson = conResult.value.data;
         setContestsCount(conJson.total ?? 0);
         setLatestContests(Array.isArray(conJson.items) ? conJson.items : []);
-        setHealth(healthJson);
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : 'Erro ao carregar visão geral.');
-      } finally {
-        if (active) setLoading(false);
+      } else {
+        setContestsCount(null);
+        setLatestContests([]);
+        if (!dbNotice && conResult.status === 'fulfilled' && !conResult.value.ok) {
+          dbNotice = conResult.value.message;
+        }
       }
+
+      setDatabaseMessage(dbNotice);
+      setLoading(false);
     }
     loadOverview();
     return () => {
@@ -177,9 +265,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
         <div className="flex flex-col justify-between rounded-xl border border-white/8 bg-[#12141A] p-6 lg:col-span-7 lg:p-8">
           <div className="space-y-4">
             <div className="flex items-center gap-2 text-xs text-neutral-400">
-              <span className="text-[#E5C158] font-medium">Etapa 4</span>
+              <span className="text-[#E5C158] font-medium">Etapa 5.5.1</span>
               <span aria-hidden="true">·</span>
-              <span>Ingestão Histórica & Laboratório Estatístico Descritivo</span>
+              <span>Simulação, Histórico Persistente &amp; Diagnóstico de Ambiente</span>
             </div>
 
             <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F1F2F4] sm:text-3xl text-balance">
@@ -305,63 +393,140 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
       </section>
 
       {/* Strip de Métricas Estruturais (4 Colunas) */}
-      {error ? (
-        <div className="rounded-xl border border-red-500/30 bg-[#12141A] p-4 text-sm text-red-300">
-          {error}
+      <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
+          <div className="flex items-center justify-between text-xs text-neutral-400">
+            <span>Modalidades Cadastradas</span>
+            <Layers className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
+          </div>
+          <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
+            {loading || lotteriesCount === null ? '—' : lotteriesCount}
+          </p>
+          <p className="mt-1 text-xs text-neutral-400">
+            {loading
+              ? 'Consultando PostgreSQL'
+              : lotteriesCount === null
+                ? 'PostgreSQL não conectado'
+                : `${specialEventsCount ?? 0} eventos especiais vinculados`}
+          </p>
         </div>
-      ) : (
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
-            <div className="flex items-center justify-between text-xs text-neutral-400">
-              <span>Modalidades Cadastradas</span>
-              <Layers className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
-            </div>
-            <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
-              {loading ? '—' : lotteriesCount ?? 0}
-            </p>
-            <p className="mt-1 text-xs text-neutral-400">
-              {loading ? 'Consultando PostgreSQL' : `${specialEventsCount ?? 0} eventos especiais vinculados`}
-            </p>
-          </div>
 
-          <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
-            <div className="flex items-center justify-between text-xs text-neutral-400">
-              <span>Concursos Verificados</span>
-              <Database className="h-4 w-4 text-[#8B5CF6]" aria-hidden="true" />
-            </div>
-            <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
-              {loading ? '—' : contestsCount ?? 0}
-            </p>
-            <p className="mt-1 text-xs text-neutral-400">
-              Ingestão auditável ativa via Central de Dados
-            </p>
+        <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
+          <div className="flex items-center justify-between text-xs text-neutral-400">
+            <span>Concursos Verificados</span>
+            <Database className="h-4 w-4 text-[#8B5CF6]" aria-hidden="true" />
           </div>
+          <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
+            {loading || contestsCount === null ? '—' : contestsCount}
+          </p>
+          <p className="mt-1 text-xs text-neutral-400">
+            {loading
+              ? 'Consultando PostgreSQL'
+              : contestsCount === null
+                ? 'Aguardando conexão PostgreSQL'
+                : 'Ingestão auditável ativa via Central de Dados'}
+          </p>
+        </div>
 
-          <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
-            <div className="flex items-center justify-between text-xs text-neutral-400">
-              <span>Entidades Relacionais</span>
-              <ShieldCheck className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
-            </div>
-            <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">19</p>
-            <p className="mt-1 text-xs text-neutral-400">
-              PostgreSQL Cloud SQL com proveniência e revisões
-            </p>
+        <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
+          <div className="flex items-center justify-between text-xs text-neutral-400">
+            <span>Entidades Relacionais</span>
+            <ShieldCheck className="h-4 w-4 text-[#D4AF37]" aria-hidden="true" />
           </div>
+          <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">19</p>
+          <p className="mt-1 text-xs text-neutral-400">
+            PostgreSQL Cloud SQL com proveniência e revisões
+          </p>
+        </div>
 
-          <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
-            <div className="flex items-center justify-between text-xs text-neutral-400">
-              <span>Motor Matemático</span>
-              <Sigma className="h-4 w-4 text-[#8B5CF6]" aria-hidden="true" />
-            </div>
-            <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
-              Python
-            </p>
-            <p className="mt-1 text-xs text-neutral-400">
-              Combinatória exata &amp; estatística descritiva
+        <div className="rounded-xl border border-white/8 bg-[#12141A] p-5">
+          <div className="flex items-center justify-between text-xs text-neutral-400">
+            <span>Motor Matemático</span>
+            <Sigma className="h-4 w-4 text-[#8B5CF6]" aria-hidden="true" />
+          </div>
+          <p className="mt-3 font-mono-tabular text-2xl font-semibold text-[#F1F2F4]">
+            Python
+          </p>
+          <p className="mt-1 text-xs text-neutral-400">
+            {health?.mathEngine?.configured && health?.mathEngine?.authTokenConfigured
+              ? 'Configurado (disponibilidade não sondada)'
+              : 'Não configurado neste ambiente'}
+          </p>
+        </div>
+      </section>
+
+      {/* Diagnóstico de Ambiente */}
+      <section className="rounded-xl border border-white/8 bg-[#12141A] p-6">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-base font-semibold text-[#F1F2F4]">
+              Diagnóstico de Ambiente
+            </h2>
+            <p className="mt-0.5 text-xs text-neutral-400">
+              Estado estrutural dos serviços sem expor chaves, senhas ou tokens internos.
             </p>
           </div>
-        </section>
-      )}
+          {health?.environmentSummary && (
+            <span className="font-mono-tabular text-xs text-neutral-300">
+              {health.environmentSummary.optionalServicesConfigured}/
+              {health.environmentSummary.optionalServicesTotal} serviços externos configurados
+            </span>
+          )}
+        </div>
+
+        {healthError ? (
+          <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-200">
+            {healthError}
+          </div>
+        ) : loading && !health?.services ? (
+          <p className="mt-4 text-xs text-neutral-400">Carregando diagnóstico de ambiente...</p>
+        ) : health?.services && health.services.length > 0 ? (
+          <div className="mt-4 overflow-x-auto border-t border-white/8 pt-4">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-white/8 text-neutral-400">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Serviço</th>
+                  <th className="py-2 px-3 font-medium">Estado</th>
+                  <th className="py-2 px-3 font-medium">Variáveis necessárias</th>
+                  <th className="py-2 px-3 font-medium">Funcionalidades afetadas</th>
+                  <th className="py-2 pl-3 font-medium">Instrução de configuração</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/6 align-top">
+                {health.services.map((svc) => {
+                  const meta = SERVICE_STATE_META[svc.state] ?? SERVICE_STATE_META.not_configured;
+                  return (
+                    <tr key={svc.id} className="hover:bg-white/[0.02]">
+                      <td className="py-3 pr-3 font-medium text-neutral-100 whitespace-nowrap">
+                        {svc.name}
+                      </td>
+                      <td className={`py-3 px-3 font-medium whitespace-nowrap ${meta.className}`}>
+                        {meta.label}
+                      </td>
+                      <td className="py-3 px-3 font-mono-tabular text-neutral-300">
+                        {svc.requiredEnvVars.length > 0
+                          ? svc.requiredEnvVars.join(', ')
+                          : 'Nenhuma obrigatória'}
+                      </td>
+                      <td className="py-3 px-3 text-neutral-300">
+                        {svc.affectedFeatures.join(' · ')}
+                      </td>
+                      <td className="py-3 pl-3 text-neutral-400">
+                        {svc.configurationInstruction}
+                        {svc.note ? ` ${svc.note}` : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-neutral-400">
+            Nenhum detalhe estrutural adicional retornado por /api/health.
+          </p>
+        )}
+      </section>
 
       {/* Últimos Resultados (Somente quando houver concursos ingeridos no PostgreSQL) */}
       <section className="rounded-xl border border-white/8 bg-[#12141A] p-6">
@@ -384,7 +549,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
           </button>
         </div>
 
-        {latestContests.length === 0 ? (
+        {databaseMessage ? (
+          <div className="mt-5 border-t border-white/8 pt-5">
+            <p className="text-sm text-amber-200">{databaseMessage}</p>
+            <p className="mt-1 text-xs leading-relaxed text-neutral-400">
+              Nenhuma consulta ao banco é simulada enquanto o PostgreSQL não estiver configurado e
+              acessível com credenciais válidas.
+            </p>
+          </div>
+        ) : latestContests.length === 0 ? (
           <div className="mt-5 border-t border-white/8 pt-5">
             <p className="text-sm text-neutral-300">
               Nenhum resultado oficial carregado no banco até o momento.
@@ -439,7 +612,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
               Mapa de Implementação da Plataforma
             </h2>
             <p className="mt-0.5 text-xs text-neutral-400">
-              Transparência de entregas até a Etapa 4 (atual) e etapas seguintes
+              Transparência de entregas até a Etapa 5.5.1 (atual) e etapas seguintes
             </p>
           </div>
           <button

@@ -1,7 +1,5 @@
-import {
-  MATHEMATICAL_INDEPENDENCE_AXIOM,
-  getMathEngineArchitectureStatus,
-} from './modules/math-bridge/client.ts';
+import { buildSanitizedMathEngineHealth } from './config/environment-diagnostics.ts';
+import { MATHEMATICAL_INDEPENDENCE_AXIOM } from './modules/math-bridge/client.ts';
 import { isGeminiConfigured } from './modules/ai/gemini-service.ts';
 
 export function buildOpenApiSpec() {
@@ -706,7 +704,7 @@ export function buildOpenApiSpec() {
     'x-lotus-architecture': {
       stage: 'Etapa 5.5.1',
       axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
-      mathEngine: getMathEngineArchitectureStatus(),
+      mathEngine: buildSanitizedMathEngineHealth(),
       geminiConfigured: isGeminiConfigured(),
     },
   };

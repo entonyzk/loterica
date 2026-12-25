@@ -6,6 +6,10 @@ import helmet from 'helmet';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildEnvironmentDiagnostics,
+  buildSanitizedMathEngineHealth,
+} from './server/config/environment-diagnostics.ts';
+import {
   CorsForbiddenError,
   buildCorsOptionsDelegate,
   buildHelmetOptions,
@@ -19,10 +23,7 @@ import { isGeminiConfigured } from './server/modules/ai/gemini-service.ts';
 import { contestsRouter } from './server/modules/contests/router.ts';
 import { adminIngestionRouter } from './server/modules/ingestion/router.ts';
 import { lotteriesRouter } from './server/modules/lotteries/router.ts';
-import {
-  MATHEMATICAL_INDEPENDENCE_AXIOM,
-  getMathEngineArchitectureStatus,
-} from './server/modules/math-bridge/client.ts';
+import { MATHEMATICAL_INDEPENDENCE_AXIOM } from './server/modules/math-bridge/client.ts';
 import { mathRouter } from './server/modules/math-bridge/router.ts';
 import {
   scenariosRouter,
@@ -61,6 +62,44 @@ export function createApp() {
     return defaultJsonParser(req, res, next);
   });
 
+  // Rotas de diagnóstico e contrato OpenAPI: operam mesmo sem PostgreSQL configurado,
+  // protegidas por limiter em memória local sem depender do store PostgreSQL compartilhado.
+  const diagnosticsLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      error: 'RATE_LIMIT_EXCEEDED',
+      message: 'Muitas consultas de diagnóstico em um curto intervalo. Aguarde instantes.',
+    },
+  });
+
+  app.get('/api/health', diagnosticsLimiter, (_req, res) => {
+    const diagnostics = buildEnvironmentDiagnostics();
+    res.json({
+      service: 'lotus-ai-api',
+      status: 'operational',
+      version: '5.5.1',
+      stage: 'Etapa 5.5.1 — Simulação, Histórico Persistente e Endurecimento',
+      environment: isProd ? 'production' : 'development',
+      database: 'postgresql-cloudsql',
+      axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
+      mathEngine: buildSanitizedMathEngineHealth(),
+      aiLayer: {
+        provider: 'gemini',
+        configured: isGeminiConfigured(),
+        isolatedFromMathCalculations: true,
+      },
+      environmentSummary: diagnostics.summary,
+      services: diagnostics.services,
+    });
+  });
+
+  app.get('/api/docs/openapi.json', diagnosticsLimiter, (_req, res) => {
+    res.json(buildOpenApiSpec());
+  });
+
   const generalWindowMs = 15 * 60 * 1000;
   const generalApiLimiter = rateLimit({
     windowMs: generalWindowMs,
@@ -92,29 +131,6 @@ export function createApp() {
   app.use('/api', generalApiLimiter);
   app.use('/api/admin', sensitiveApiLimiter);
   app.use('/api/users', sensitiveApiLimiter);
-
-  // --- Rotas Implementadas (Etapa 1) ---
-  app.get('/api/health', (_req, res) => {
-    res.json({
-      service: 'lotus-ai-api',
-      status: 'operational',
-      version: '5.5.1',
-      stage: 'Etapa 5.5.1 — Simulação, Histórico Persistente e Endurecimento',
-      environment: isProd ? 'production' : 'development',
-      database: 'postgresql-cloudsql',
-      axiom: MATHEMATICAL_INDEPENDENCE_AXIOM,
-      mathEngine: getMathEngineArchitectureStatus(),
-      aiLayer: {
-        provider: 'gemini',
-        configured: isGeminiConfigured(),
-        isolatedFromMathCalculations: true,
-      },
-    });
-  });
-
-  app.get('/api/docs/openapi.json', (_req, res) => {
-    res.json(buildOpenApiSpec());
-  });
 
   app.use('/api/lotteries', lotteriesRouter);
   app.use('/api/contests', contestsRouter);

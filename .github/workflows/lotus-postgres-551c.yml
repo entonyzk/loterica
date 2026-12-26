@@ -1013,16 +1013,53 @@ jobs:
           set -euo pipefail
           unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
 
-          # Push direto via flags evita ler src/db/drizzle.config.ts (que exige SQL_*).
-          bunx drizzle-kit push --force \
-            --dialect=postgresql \
-            --schema=./src/db/schema.ts \
-            --host="$TEST_SQL_HOST" \
-            --port=5432 \
-            --user="$TEST_SQL_USER" \
-            --password="$TEST_SQL_PASSWORD" \
-            --database="$TEST_SQL_DB_NAME" \
-            --ssl=false \
+          # O drizzle-kit push pode emitir FKs compostas antes dos índices UNIQUE correspondentes.
+          # Pré-cria somente as tabelas-alvo mínimas e os índices já declarados em src/db/schema.ts,
+          # evitando a corrida de ordenação sem alterar schema/migrations de produção.
+          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/schema-bootstrap.log"
+          CREATE TABLE IF NOT EXISTS lottery_types (
+            id SERIAL PRIMARY KEY
+          );
+          CREATE TABLE IF NOT EXISTS lottery_rule_versions (
+            id SERIAL PRIMARY KEY,
+            lottery_type_id INTEGER NOT NULL,
+            version_number INTEGER NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS uq_lottery_rule_id_type
+            ON lottery_rule_versions (id, lottery_type_id);
+          CREATE TABLE IF NOT EXISTS lottery_tariff_versions (
+            id SERIAL PRIMARY KEY,
+            lottery_type_id INTEGER NOT NULL,
+            version_number INTEGER NOT NULL
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS uq_lottery_tariff_id_type
+            ON lottery_tariff_versions (id, lottery_type_id);
+          SQL
+
+          # Config temporária usa exclusivamente TEST_SQL_*; não lê src/db/drizzle.config.ts nem SQL_*.
+          # O arquivo fica no workspace apenas durante este step e é removido no EXIT.
+          trap 'rm -f .ci-drizzle-homologation.config.ts' EXIT
+          cat > .ci-drizzle-homologation.config.ts <<'DRIZZLE_CONFIG'
+          import { defineConfig } from 'drizzle-kit';
+
+          export default defineConfig({
+            schema: './src/db/schema.ts',
+            out: `${process.env.RUNNER_TEMP}/drizzle-homologation`,
+            dialect: 'postgresql',
+            schemaFilter: ['public'],
+            dbCredentials: {
+              host: process.env.TEST_SQL_HOST!,
+              port: Number(process.env.TEST_SQL_PORT ?? '5432'),
+              user: process.env.TEST_SQL_USER!,
+              password: process.env.TEST_SQL_PASSWORD!,
+              database: process.env.TEST_SQL_DB_NAME!,
+              ssl: false,
+            },
+            verbose: true,
+          });
+          DRIZZLE_CONFIG
+
+          bunx drizzle-kit push --config=.ci-drizzle-homologation.config.ts --force \
             2>&1 | tee "$ARTIFACT_DIR/schema-push.log"
 
           # Aplica runner oficial 0004 (A -> B -> C) para criar triggers/funções/FKs compostas não emitidos pelo push.
@@ -1039,7 +1076,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/migration-0005.log"
 
           # Seed oficial (deve garantir mega-sena id=1 e lotofacil id=2 exigidos por ingestion-statistics-db).
-          NODE_ENV=test bun run tsx -e "import { ensureInitialCatalogSeeded } from './src/db/seed-catalog.ts'; import { createPool } from './src/db/index.ts'; await ensureInitialCatalogSeeded(); await createPool().end();" \
+          NODE_ENV=test bun run tsx -e "import { ensureInitialCatalogSeeded } from './src/db/seed-catalog.ts'; import { createPool } from './src/db/index.ts'; (async () => { await ensureInitialCatalogSeeded(); await createPool().end(); })().catch((error) => { console.error(error); process.exitCode = 1; });" \
             2>&1 | tee "$ARTIFACT_DIR/seed-catalog.log"
 
           PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \

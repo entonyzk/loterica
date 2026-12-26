@@ -1076,7 +1076,7 @@ jobs:
             2>&1 | tee "$ARTIFACT_DIR/migration-0005.log"
 
           # Seed oficial (deve garantir mega-sena id=1 e lotofacil id=2 exigidos por ingestion-statistics-db).
-          NODE_ENV=test bun run tsx -e "import { ensureInitialCatalogSeeded } from './src/db/seed-catalog.ts'; import { createPool } from './src/db/index.ts'; await ensureInitialCatalogSeeded(); await createPool().end();" \
+          NODE_ENV=test bun run tsx -e "import { ensureInitialCatalogSeeded } from './src/db/seed-catalog.ts'; import { createPool } from './src/db/index.ts'; (async () => { await ensureInitialCatalogSeeded(); await createPool().end(); })().catch((error) => { console.error(error); process.exitCode = 1; });" \
             2>&1 | tee "$ARTIFACT_DIR/seed-catalog.log"
 
           PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \

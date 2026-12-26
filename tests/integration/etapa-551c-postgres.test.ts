@@ -195,7 +195,7 @@ describe('Etapa 5.5.1-C — Integração real PostgreSQL com duas conexões inde
 
     // Expiração do lease no PostgreSQL marca 'lost' e libera a vaga para o terceiro usuário.
     await poolB.query(
-      "UPDATE concurrency_leases SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+      "UPDATE concurrency_leases SET acquired_at = NOW() - INTERVAL '2 seconds', heartbeat_at = NOW() - INTERVAL '2 seconds', expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
       [firstLease!.leaseId]
     );
     expect(await guardA.renewLease(firstLease!)).toBe(false);

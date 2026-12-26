@@ -402,6 +402,32 @@ export async function saveSimulationToHistory(
   deps: SaveSimulationDependencies = {}
 ): Promise<SimulationHistorySummaryDto> {
   const receiptStore = deps.receiptStore ?? resolveDefaultReceiptStore();
+
+  // A successful save removes the ephemeral receipt after commit. Check persisted
+  // execution IDs first so retries still return the documented duplicate/owner
+  // responses instead of incorrectly degrading to RECEIPT_NOT_FOUND.
+  const persistedExecutions = await db
+    .select({ userId: simulations.userId })
+    .from(simulations)
+    .where(eq(simulations.engineExecutionId, input.engineExecutionId))
+    .limit(10);
+
+  if (persistedExecutions.some((row) => row.userId === user.id)) {
+    throw new SimulationHistoryError(
+      'DUPLICATE_SIMULATION',
+      409,
+      'Esta execução de simulação já foi salva no seu histórico.'
+    );
+  }
+
+  if (persistedExecutions.length > 0) {
+    throw new SimulationHistoryError(
+      'RECEIPT_ACCESS_DENIED',
+      403,
+      'Recibo de execução não autorizado para este usuário.'
+    );
+  }
+
   let lookup;
   try {
     lookup = await receiptStore.lookupForUser(input.engineExecutionId, user.id, user.uid);

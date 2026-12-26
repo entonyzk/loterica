@@ -189,7 +189,8 @@ jobs:
           set -euo pipefail
           unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
 
-          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/schema-bootstrap.log"
+          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
+            -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee -a "$ARTIFACT_DIR/db-setup.log"
           CREATE TABLE users (
             id SERIAL PRIMARY KEY,
             uid TEXT NOT NULL UNIQUE,
@@ -1015,8 +1016,7 @@ jobs:
           # O drizzle-kit push pode emitir FKs compostas antes dos índices UNIQUE correspondentes.
           # Pré-cria somente as tabelas-alvo mínimas e os índices já declarados em src/db/schema.ts,
           # evitando a corrida de ordenação sem alterar schema/migrations de produção.
-          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \\
-            -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/schema-bootstrap.log"
+          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/schema-bootstrap.log"
           CREATE TABLE IF NOT EXISTS lottery_types (
             id SERIAL PRIMARY KEY
           );

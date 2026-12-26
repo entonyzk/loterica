@@ -189,8 +189,7 @@ jobs:
           set -euo pipefail
           unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
 
-          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
-            -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee -a "$ARTIFACT_DIR/db-setup.log"
+          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/schema-bootstrap.log"
           CREATE TABLE users (
             id SERIAL PRIMARY KEY,
             uid TEXT NOT NULL UNIQUE,

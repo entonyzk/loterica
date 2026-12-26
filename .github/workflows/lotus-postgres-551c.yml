@@ -1013,16 +1013,30 @@ jobs:
           set -euo pipefail
           unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
 
-          # Push direto via flags evita ler src/db/drizzle.config.ts (que exige SQL_*).
-          bunx drizzle-kit push --force \
-            --dialect=postgresql \
-            --schema=./src/db/schema.ts \
-            --host="$TEST_SQL_HOST" \
-            --port=5432 \
-            --user="$TEST_SQL_USER" \
-            --password="$TEST_SQL_PASSWORD" \
-            --database="$TEST_SQL_DB_NAME" \
-            --ssl=false \
+          # Config temporária usa exclusivamente TEST_SQL_*; não lê src/db/drizzle.config.ts nem SQL_*.
+          # O arquivo fica no workspace apenas durante este step e é removido no EXIT.
+          trap 'rm -f .ci-drizzle-homologation.config.ts' EXIT
+          cat > .ci-drizzle-homologation.config.ts <<'DRIZZLE_CONFIG'
+          import { defineConfig } from 'drizzle-kit';
+
+          export default defineConfig({
+            schema: './src/db/schema.ts',
+            out: `${process.env.RUNNER_TEMP}/drizzle-homologation`,
+            dialect: 'postgresql',
+            schemaFilter: ['public'],
+            dbCredentials: {
+              host: process.env.TEST_SQL_HOST!,
+              port: Number(process.env.TEST_SQL_PORT ?? '5432'),
+              user: process.env.TEST_SQL_USER!,
+              password: process.env.TEST_SQL_PASSWORD!,
+              database: process.env.TEST_SQL_DB_NAME!,
+              ssl: false,
+            },
+            verbose: true,
+          });
+          DRIZZLE_CONFIG
+
+          bunx drizzle-kit push --config=.ci-drizzle-homologation.config.ts --force \
             2>&1 | tee "$ARTIFACT_DIR/schema-push.log"
 
           # Aplica runner oficial 0004 (A -> B -> C) para criar triggers/funções/FKs compostas não emitidos pelo push.

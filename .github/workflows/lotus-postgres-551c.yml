@@ -869,3 +869,389 @@ jobs:
           path: ci-artifacts/551c/
           if-no-files-found: warn
           retention-days: 14
+
+  homologate-postgres-full-suites:
+    name: Homologação PostgreSQL 15 — Demais Suítes (4/4 sequenciais)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          # Mesmo bootstrap efêmero em loopback do job 5.5.1-C:
+          # não valida rejeição SCRAM de senha no servidor.
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: '--encoding=UTF8 --locale=C.UTF-8'
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      NODE_ENV: test
+      ARTIFACT_DIR: ci-artifacts/full-postgres
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configurar Bun 1.4.5
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - name: Configurar Python 3.11 (estatística descritiva em ingestion-statistics-db)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verificar cliente PostgreSQL e bloquear variáveis SQL_*
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACT_DIR"
+
+          if ! command -v psql >/dev/null 2>&1 || ! command -v pg_isready >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+
+          # Garantir ausência de qualquer variável SQL_* (nunca permitir fallback)
+          for var in SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD; do
+            if [ -n "${!var:-}" ]; then
+              echo "ERRO DE SEGURANÇA: variável proibida '$var' detectada no ambiente de CI." >&2
+              exit 1
+            fi
+          done
+
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "ref=${GITHUB_REF}"
+            echo "event=${GITHUB_EVENT_NAME}"
+            echo "node=$(node -v)"
+            echo "bun=$(bun -v)"
+            echo "python=$(python3 --version)"
+            echo "psql=$(psql --version)"
+          } | tee "$ARTIFACT_DIR/versions.txt"
+
+      - name: Instalar dependências (bun install --frozen-lockfile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile 2>&1 | tee "$ARTIFACT_DIR/install.log"
+
+      - name: Aguardar saúde do PostgreSQL 15 e registrar versão
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U postgres -d postgres >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "ERRO: PostgreSQL 15 não respondeu em 127.0.0.1:5432." >&2
+              exit 1
+            fi
+            sleep 1
+          done
+
+          PG_VERSION="$(psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d postgres -tAc 'SELECT version();')"
+          echo "postgres=${PG_VERSION}" | tee -a "$ARTIFACT_DIR/versions.txt"
+
+      - name: Provisionar lotus_test_runner (privilégios mínimos) e banco lotus_ai_test
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TEST_SQL_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::$TEST_SQL_PASS"
+
+          {
+            echo "TEST_SQL_HOST=127.0.0.1"
+            echo "TEST_SQL_DB_NAME=lotus_ai_test"
+            echo "TEST_SQL_USER=lotus_test_runner"
+            echo "TEST_SQL_PASSWORD=${TEST_SQL_PASS}"
+          } >> "$GITHUB_ENV"
+
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d postgres \
+            -v runner_pass="$TEST_SQL_PASS" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/db-setup.log"
+          CREATE ROLE lotus_test_runner
+            LOGIN
+            NOSUPERUSER
+            NOCREATEDB
+            NOCREATEROLE
+            NOREPLICATION
+            PASSWORD :'runner_pass';
+
+          CREATE DATABASE lotus_ai_test
+            OWNER lotus_test_runner
+            ENCODING 'UTF8';
+          SQL
+
+          psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U postgres -d lotus_ai_test <<'SQL' 2>&1 | tee -a "$ARTIFACT_DIR/db-setup.log"
+          ALTER SCHEMA public OWNER TO lotus_test_runner;
+          REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+          GRANT ALL ON SCHEMA public TO lotus_test_runner;
+          SQL
+
+          unset TEST_SQL_PASS
+
+      - name: Preparar schema completo (27 tabelas Drizzle + triggers 0004 + 0005) e seed oficial
+        id: schema_full
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
+
+          # Push direto via flags evita ler src/db/drizzle.config.ts (que exige SQL_*).
+          bunx drizzle-kit push --force \
+            --dialect=postgresql \
+            --schema=./src/db/schema.ts \
+            --host="$TEST_SQL_HOST" \
+            --port=5432 \
+            --user="$TEST_SQL_USER" \
+            --password="$TEST_SQL_PASSWORD" \
+            --database="$TEST_SQL_DB_NAME" \
+            --ssl=false \
+            2>&1 | tee "$ARTIFACT_DIR/schema-push.log"
+
+          # Aplica runner oficial 0004 (A -> B -> C) para criar triggers/funções/FKs compostas não emitidos pelo push.
+          NODE_ENV=test bun run tsx src/db/migrations/run-0004-simulation-persistence.ts \
+            > "$ARTIFACT_DIR/migration-0004.log" \
+            2> "$ARTIFACT_DIR/migration-0004.stderr.log"
+          cat "$ARTIFACT_DIR/migration-0004.stderr.log" >&2
+          cat "$ARTIFACT_DIR/migration-0004.log"
+
+          # Garante índices e CHECKs exatos da migration 0005 de forma idempotente.
+          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
+            -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" \
+            -f drizzle/0005_etapa551c_shared_state_and_retention.sql \
+            2>&1 | tee "$ARTIFACT_DIR/migration-0005.log"
+
+          # Seed oficial (deve garantir mega-sena id=1 e lotofacil id=2 exigidos por ingestion-statistics-db).
+          NODE_ENV=test bun run tsx -e "import { ensureInitialCatalogSeeded } from './src/db/seed-catalog.ts'; import { createPool } from './src/db/index.ts'; await ensureInitialCatalogSeeded(); await createPool().end();" \
+            2>&1 | tee "$ARTIFACT_DIR/seed-catalog.log"
+
+          PGPASSWORD="$TEST_SQL_PASSWORD" psql -v ON_ERROR_STOP=1 \
+            -h "$TEST_SQL_HOST" -p 5432 -U "$TEST_SQL_USER" -d "$TEST_SQL_DB_NAME" <<'SQL' 2>&1 | tee "$ARTIFACT_DIR/schema-check.log"
+          DO $$
+          DECLARE
+            v_tables BIGINT;
+            v_mega_id INTEGER;
+            v_loto_id INTEGER;
+            v_sources BIGINT;
+            v_contests BIGINT;
+          BEGIN
+            SELECT COUNT(*) INTO v_tables
+            FROM pg_tables
+            WHERE schemaname = 'public';
+
+            SELECT id INTO v_mega_id FROM lottery_types WHERE code = 'mega-sena';
+            SELECT id INTO v_loto_id FROM lottery_types WHERE code = 'lotofacil';
+            SELECT COUNT(*) INTO v_sources FROM data_sources;
+            SELECT COUNT(*) INTO v_contests FROM contests;
+
+            IF v_tables < 27
+               OR v_mega_id IS DISTINCT FROM 1
+               OR v_loto_id IS DISTINCT FROM 2
+               OR v_sources < 3
+               OR v_contests <> 0 THEN
+              RAISE EXCEPTION 'PRÉ-REQUISITO INVÁLIDO: tables=% (esp >=27), mega_id=% (esp 1), lotofacil_id=% (esp 2), sources=% (esp >=3), contests=% (esp 0)',
+                v_tables, v_mega_id, v_loto_id, v_sources, v_contests;
+            END IF;
+          END $$;
+          SQL
+
+      - name: Suíte 1/4 (sequencial) — api-db.test.ts (catálogo limpo, RBAC, regras/tarifas)
+        id: pg_api_db
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
+
+          NODE_ENV=test bun run vitest run tests/integration/api-db.test.ts \
+            --reporter=verbose \
+            --reporter=json \
+            --outputFile="$ARTIFACT_DIR/test-api-db.json" \
+            2>&1 | tee "$ARTIFACT_DIR/test-api-db.log"
+
+      - name: Suíte 2/4 (sequencial) — simulations-flow.test.ts (PostgreSQL real + HTTP controlado quando Python live ausente)
+        id: pg_simulations_flow
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
+
+          NODE_ENV=test bun run vitest run tests/integration/simulations-flow.test.ts \
+            --reporter=verbose \
+            --reporter=json \
+            --outputFile="$ARTIFACT_DIR/test-simulations-flow.json" \
+            2>&1 | tee "$ARTIFACT_DIR/test-simulations-flow.log"
+
+      - name: Suíte 3/4 (sequencial) — ingestion-statistics-db.test.ts (CSV/XLSX/CAIXA 350/cache/elegibilidade + Python 3.11)
+        id: pg_ingestion_stats
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
+
+          NODE_ENV=test bun run vitest run tests/integration/ingestion-statistics-db.test.ts \
+            --reporter=verbose \
+            --reporter=json \
+            --outputFile="$ARTIFACT_DIR/test-ingestion-statistics-db.json" \
+            2>&1 | tee "$ARTIFACT_DIR/test-ingestion-statistics-db.log"
+
+      - name: Suíte 4/4 (sequencial) — simulation-history-api-db.test.ts (histórico, integridade, DISABLE TRIGGER USER, cota 200)
+        id: pg_sim_history
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset SQL_HOST SQL_DB_NAME SQL_USER SQL_PASSWORD SQL_ADMIN_USER SQL_ADMIN_PASSWORD
+
+          NODE_ENV=test bun run vitest run tests/integration/simulation-history-api-db.test.ts \
+            --reporter=verbose \
+            --reporter=json \
+            --outputFile="$ARTIFACT_DIR/test-simulation-history-api-db.json" \
+            2>&1 | tee "$ARTIFACT_DIR/test-simulation-history-api-db.log"
+
+      - name: Gerar relatório consolidado das 4 suítes e sanitizar artefatos
+        if: always()
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          SCHEMA_FULL_OUTCOME: ${{ steps.schema_full.outcome }}
+          PG_API_DB_OUTCOME: ${{ steps.pg_api_db.outcome }}
+          PG_SIM_FLOW_OUTCOME: ${{ steps.pg_simulations_flow.outcome }}
+          PG_INGEST_OUTCOME: ${{ steps.pg_ingestion_stats.outcome }}
+          PG_SIM_HIST_OUTCOME: ${{ steps.pg_sim_history.outcome }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$ARTIFACT_DIR"
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = process.env.ARTIFACT_DIR;
+
+            function summarizeVitest(name, outcome, expectedTotal) {
+              const p = path.join(dir, name);
+              if (!fs.existsSync(p)) {
+                return { ok: false, status: "NÃO EXECUTADO", total: 0, passed: 0, failed: 0, skipped: 0 };
+              }
+              try {
+                const r = JSON.parse(fs.readFileSync(p, "utf8"));
+                const total = Number(r.numTotalTests ?? 0);
+                const passed = Number(r.numPassedTests ?? 0);
+                const failed = Number(r.numFailedTests ?? 0);
+                const skipped = Number(r.numPendingTests ?? 0) + Number(r.numTodoTests ?? 0);
+                const ok =
+                  outcome === "success" &&
+                  total === expectedTotal &&
+                  passed === expectedTotal &&
+                  failed === 0 &&
+                  skipped === 0;
+                return {
+                  ok,
+                  status: ok
+                    ? "PASS"
+                    : skipped > 0 && failed === 0
+                      ? "BLOQUEADO (TESTES IGNORADOS)"
+                      : "FALHA",
+                  total,
+                  passed,
+                  failed,
+                  skipped,
+                };
+              } catch {
+                return { ok: false, status: "JSON INVÁLIDO", total: 0, passed: 0, failed: 0, skipped: 0 };
+              }
+            }
+
+            const sApi = summarizeVitest("test-api-db.json", process.env.PG_API_DB_OUTCOME, 3);
+            const sFlow = summarizeVitest("test-simulations-flow.json", process.env.PG_SIM_FLOW_OUTCOME, 1);
+            const sIng = summarizeVitest("test-ingestion-statistics-db.json", process.env.PG_INGEST_OUTCOME, 4);
+            const sHist = summarizeVitest("test-simulation-history-api-db.json", process.env.PG_SIM_HIST_OUTCOME, 3);
+            const schemaOk = process.env.SCHEMA_FULL_OUTCOME === "success";
+            const jobOk = process.env.JOB_STATUS === "success";
+
+            const criteria = [
+              { label: "1. Job finalizado com sucesso", ok: jobOk },
+              { label: "2. Schema completo (27 tabelas + 0004 + 0005) e seed oficial (mega-sena=1, lotofacil=2)", ok: schemaOk },
+              { label: "3. api-db.test.ts (3/3, 0 falhas, 0 ignorados)", ok: sApi.ok },
+              { label: "4. simulations-flow.test.ts (1/1, 0 falhas, 0 ignorados)", ok: sFlow.ok },
+              { label: "5. ingestion-statistics-db.test.ts (4/4, 0 falhas, 0 ignorados)", ok: sIng.ok },
+              { label: "6. simulation-history-api-db.test.ts (3/3, 0 falhas, 0 ignorados)", ok: sHist.ok },
+            ];
+
+            const blocking = criteria.filter((c) => !c.ok).map((c) => c.label);
+            const verdict = blocking.length === 0 ? "APROVADO" : "BLOQUEADO";
+
+            const lines = [
+              "# Relatório de Homologação — Demais Suítes PostgreSQL 15 (4/4)",
+              "",
+              `- **Veredito:** **${verdict}** (job status: \`${process.env.JOB_STATUS || "unknown"}\`)`,
+              ...(blocking.length > 0 ? [`- **Motivos de bloqueio:** ${blocking.join("; ")}`] : []),
+              "",
+              "| Suíte | Total | Aprovados | Falhas | Ignorados | Status |",
+              "|---|---:|---:|---:|---:|---|",
+              `| api-db.test.ts | ${sApi.total} | ${sApi.passed} | ${sApi.failed} | ${sApi.skipped} | ${sApi.status} |`,
+              `| simulations-flow.test.ts | ${sFlow.total} | ${sFlow.passed} | ${sFlow.failed} | ${sFlow.skipped} | ${sFlow.status} |`,
+              `| ingestion-statistics-db.test.ts | ${sIng.total} | ${sIng.passed} | ${sIng.failed} | ${sIng.skipped} | ${sIng.status} |`,
+              `| simulation-history-api-db.test.ts | ${sHist.total} | ${sHist.passed} | ${sHist.failed} | ${sHist.skipped} | ${sHist.status} |`,
+              "",
+              "## Notas de Escopo",
+              "- Execução estritamente sequencial para evitar colisão de estado entre `api-db.test.ts` (exige catálogo sem concursos) e `ingestion-statistics-db.test.ts` (reseta concursos/datasets de mega-sena id=1 e lotofacil id=2).",
+              "- Nenhuma variável `SQL_*` utilizada; `DB_TEST_GUARD` mantido integralmente com `TEST_SQL_DB_NAME=lotus_ai_test`.",
+              "- `simulations-flow.test.ts` utiliza stub HTTP controlado embutido caso `MATH_ENGINE_URL` não esteja ativo.",
+              "- `ingestion-statistics-db.test.ts` executa `descriptive.py` via `python3` (stdlib Python 3.11 quando stack científica não está instalada).",
+              "- `api-db.test.ts`, `ingestion-statistics-db.test.ts`, `simulation-history-api-db.test.ts` e `simulations-flow.test.ts` usam mock apenas de `adminAuth.verifyIdToken` (PostgreSQL e Express são reais).",
+              "- `postgres:15` usa `POSTGRES_HOST_AUTH_METHOD=trust` apenas no loopback efêmero do runner descartável (não comprova rejeição SCRAM por senha no servidor).",
+            ];
+
+            fs.writeFileSync(path.join(dir, "summary.md"), lines.join("\n") + "\n", "utf8");
+            fs.writeFileSync(path.join(dir, "verdict.txt"), verdict + "\n", "utf8");
+          '
+
+          if [ -n "${TEST_SQL_PASSWORD:-}" ]; then
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const dir = process.env.ARTIFACT_DIR;
+              const secret = process.env.TEST_SQL_PASSWORD;
+              for (const entry of fs.readdirSync(dir)) {
+                const full = path.join(dir, entry);
+                if (!fs.statSync(full).isFile()) continue;
+                const content = fs.readFileSync(full, "utf8");
+                if (content.includes(secret)) {
+                  fs.writeFileSync(full, content.split(secret).join("[REDACTED]"), "utf8");
+                }
+              }
+            '
+          fi
+
+          cat "$ARTIFACT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$(tr -d '[:space:]' < "$ARTIFACT_DIR/verdict.txt")" != "APROVADO" ]; then
+            echo "ERRO: veredito final BLOQUEADO — consulte summary.md e os artefatos publicados." >&2
+            exit 1
+          fi
+
+      - name: Publicar logs e relatório das 4 suítes como artefato
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lotus-551c-full-postgres-homolog-${{ github.sha }}
+          path: ci-artifacts/full-postgres/
+          if-no-files-found: warn
+          retention-days: 14
+

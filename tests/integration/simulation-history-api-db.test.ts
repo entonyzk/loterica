@@ -5,6 +5,7 @@ import express from 'express';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPool } from '../../src/db/index.ts';
+import { getOrCreateUser, UserIdentityConflictError } from '../../src/db/users.ts';
 import { runSimulationPersistenceMigration } from '../../src/db/migrations/run-0004-simulation-persistence.ts';
 import { ensureInitialCatalogSeeded } from '../../src/db/seed-catalog.ts';
 import { adminAuth } from '../../src/lib/firebase-admin.ts';
@@ -22,6 +23,7 @@ import {
 } from '../../server/modules/simulation-persistence/receipt-store.ts';
 import { SIMULATION_ACTIVE_QUOTA_PER_USER } from '../../server/modules/simulation-persistence/retention-policy.ts';
 import { usersRouter } from '../../server/modules/users/router.ts';
+import { adminRouter } from '../../server/modules/admin/router.ts';
 import type { ValidatedSimulationModalityContext } from '../../server/modules/math-bridge/modality-validator.ts';
 import type {
   PythonMonteCarloCompareResponse,
@@ -37,6 +39,7 @@ let receiptStore: SimulationExecutionReceiptStore;
 let userA: { id: number; uid: string; token: string };
 let userB: { id: number; uid: string; token: string };
 let userQuota: { id: number; uid: string; token: string };
+let userAdmin: { id: number; uid: string; token: string };
 let megaSena: { id: number; code: string; ruleVersionId: number; tariffVersionId: number };
 let lotofacil: { id: number; code: string; ruleVersionId: number; tariffVersionId: number };
 
@@ -347,9 +350,16 @@ describe('Etapa 5.4 Fase 3 — API de Histórico e Persistência Operacional (Po
        VALUES ($1, 'User Quota', $2, 'active', 'user') RETURNING id`,
       [`hist-q-${uniqueSuffix}`, `hist-q-${uniqueSuffix}@test.local`]
     );
+    const adminUid = `hist-admin-${uniqueSuffix}`;
+    const uAdmin = await pool.query<{ id: number }>(
+      `INSERT INTO users (uid, name, email, status, role)
+       VALUES ($1, 'User Admin', $2, 'active', 'admin') RETURNING id`,
+      [adminUid, `${adminUid}@test.local`]
+    );
     userA = { id: uA.rows[0].id, uid: `hist-a-${uniqueSuffix}`, token: `tok-a-${uniqueSuffix}` };
     userB = { id: uB.rows[0].id, uid: `hist-b-${uniqueSuffix}`, token: `tok-b-${uniqueSuffix}` };
     userQuota = { id: uQ.rows[0].id, uid: `hist-q-${uniqueSuffix}`, token: `tok-q-${uniqueSuffix}` };
+    userAdmin = { id: uAdmin.rows[0].id, uid: adminUid, token: `tok-admin-${uniqueSuffix}` };
 
     // Usa o catálogo oficial real (sem sobrescrever datas/regras de outros testes em lotus_ai_test).
     await ensureInitialCatalogSeeded();
@@ -387,6 +397,7 @@ describe('Etapa 5.4 Fase 3 — API de Histórico e Persistência Operacional (Po
         [userA.token, { uid: userA.uid, email: `${userA.uid}@test.local`, name: 'User A', email_verified: true }],
         [userB.token, { uid: userB.uid, email: `${userB.uid}@test.local`, name: 'User B', email_verified: true }],
         [userQuota.token, { uid: userQuota.uid, email: `${userQuota.uid}@test.local`, name: 'User Quota', email_verified: true }],
+        [userAdmin.token, { uid: userAdmin.uid, email: `${userAdmin.uid}@test.local`, name: 'User Admin', email_verified: true }],
       ]);
       const hit = map.get(token);
       if (!hit) throw new Error('Invalid token');
@@ -398,6 +409,7 @@ describe('Etapa 5.4 Fase 3 — API de Histórico e Persistência Operacional (Po
     app.use(express.json({ limit: '3mb' }));
     app.use('/api/simulations/history', createSimulationHistoryRouter(receiptStore));
     app.use('/api/users', usersRouter);
+    app.use('/api/admin', adminRouter);
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
@@ -420,6 +432,43 @@ describe('Etapa 5.4 Fase 3 — API de Histórico e Persistência Operacional (Po
     if (pool) {
       await pool.end();
     }
+  });
+
+  it('F-16: aplica RBAC administrativo no endpoint real, inclusive acesso direto por URL', async () => {
+    const denied = await apiRequest('GET', '/api/admin/retention/runs', { token: userA.token });
+    expect(denied.status).toBe(403);
+    expect(denied.data.error).toBe('FORBIDDEN');
+
+    const allowed = await apiRequest('GET', '/api/admin/retention/runs', { token: userAdmin.token });
+    expect(allowed.status).toBe(200);
+    expect(Array.isArray(allowed.data.items)).toBe(true);
+  });
+
+  it('F-19: resolve conflito concorrente 23505 no PostgreSQL sem vincular e-mail a UID diferente', async () => {
+    const sharedEmail = `identity-race-${crypto.randomUUID()}@test.local`;
+    const uidA = `identity-a-${crypto.randomUUID()}`;
+    const uidB = `identity-b-${crypto.randomUUID()}`;
+
+    const outcomes = await Promise.allSettled([
+      getOrCreateUser(uidA, sharedEmail, 'Identity A', true),
+      getOrCreateUser(uidB, sharedEmail, 'Identity B', true),
+    ]);
+
+    expect(outcomes.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
+    const rejected = outcomes.find((item) => item.status === 'rejected');
+    expect(rejected?.status).toBe('rejected');
+    if (rejected?.status === 'rejected') {
+      expect(rejected.reason).toBeInstanceOf(UserIdentityConflictError);
+      expect(rejected.reason.code).toBe('USER_IDENTITY_CONFLICT');
+    }
+
+    const persisted = await pool.query<{ uid: string; email: string }>(
+      'SELECT uid, email FROM users WHERE email = $1',
+      [sharedEmail]
+    );
+    expect(persisted.rows).toHaveLength(1);
+    expect([uidA, uidB]).toContain(persisted.rows[0].uid);
+    expect(persisted.rows[0].email).toBe(sharedEmail);
   });
 
   it('cobre autenticação, salvamento atômico (MC, compare, scenario_lab), rollback, validações de hash/payload e > 2 MiB', async () => {

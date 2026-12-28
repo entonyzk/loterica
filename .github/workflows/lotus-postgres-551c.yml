@@ -1217,7 +1217,7 @@ jobs:
             const sApi = summarizeVitest("test-api-db.json", process.env.PG_API_DB_OUTCOME, 3);
             const sFlow = summarizeVitest("test-simulations-flow.json", process.env.PG_SIM_FLOW_OUTCOME, 1);
             const sIng = summarizeVitest("test-ingestion-statistics-db.json", process.env.PG_INGEST_OUTCOME, 4);
-            const sHist = summarizeVitest("test-simulation-history-api-db.json", process.env.PG_SIM_HIST_OUTCOME, 3);
+            const sHist = summarizeVitest("test-simulation-history-api-db.json", process.env.PG_SIM_HIST_OUTCOME, 5);
             const schemaOk = process.env.SCHEMA_FULL_OUTCOME === "success";
             const jobOk = process.env.JOB_STATUS === "success";
 
@@ -1227,7 +1227,7 @@ jobs:
               { label: "3. api-db.test.ts (3/3, 0 falhas, 0 ignorados)", ok: sApi.ok },
               { label: "4. simulations-flow.test.ts (1/1, 0 falhas, 0 ignorados)", ok: sFlow.ok },
               { label: "5. ingestion-statistics-db.test.ts (4/4, 0 falhas, 0 ignorados)", ok: sIng.ok },
-              { label: "6. simulation-history-api-db.test.ts (3/3, 0 falhas, 0 ignorados)", ok: sHist.ok },
+              { label: "6. simulation-history-api-db.test.ts (5/5, 0 falhas, 0 ignorados)", ok: sHist.ok },
             ];
 
             const blocking = criteria.filter((c) => !c.ok).map((c) => c.label);

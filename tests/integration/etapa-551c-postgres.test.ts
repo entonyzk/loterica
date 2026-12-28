@@ -244,6 +244,19 @@ describe('Etapa 5.5.1-C — Integração real PostgreSQL com duas conexões inde
     expect(stats.maxEntries).toBe(2);
     expect(stats.maxTotalBytes).toBe(256);
 
+    // F-14: o descarte PostgreSQL exige o trio exato (executionId, userId, uid).
+    const scopedId = `it-rcpt-scope-${crypto.randomUUID()}`;
+    await storeA.record(makeTestReceipt({
+      engineExecutionId: scopedId,
+      userId: testUserId,
+      uid: testUid,
+    }));
+    expect(await storeB.deleteForUser(scopedId, testUserId + 1, testUid)).toBe(false);
+    expect(await storeB.deleteForUser(scopedId, testUserId, `${testUid}-wrong`)).toBe(false);
+    expect((await storeA.lookupForUser(scopedId, testUserId, testUid)).status).toBe('found');
+    expect(await storeB.deleteForUser(scopedId, testUserId, testUid)).toBe(true);
+    expect((await storeA.lookupForUser(scopedId, testUserId, testUid)).status).toBe('not_found');
+
     await poolA.query(
       'DELETE FROM simulation_execution_receipts WHERE engine_execution_id = ANY($1::text[])',
       [[id1, id2, id3]]

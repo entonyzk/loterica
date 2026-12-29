@@ -6,6 +6,7 @@ import {
   exactCombinationsBigInt,
   hypergeometricDetail,
 } from './combinatorics';
+import { LocalExactProbabilitiesPanel } from './LocalExactProbabilitiesPanel';
 import {
   classifyRuleTemporalStatus,
   selectActiveTariffVersion,
@@ -92,7 +93,7 @@ interface ContestReferenceItem {
   status: string;
 }
 
-type CalculationMode = 'free' | 'modality';
+type CalculationMode = 'free' | 'modality' | 'exact_local';
 type ReferenceMode = 'current' | 'date' | 'contest';
 type SpecializedTab = 'probabilities' | 'simple_vs_multiple' | 'comparator';
 
@@ -1110,8 +1111,27 @@ export const MathLabView: React.FC = () => {
           >
             Por Modalidade
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'exact_local'}
+            onClick={() => {
+              setMode('exact_local');
+              setPythonState({ status: 'idle' });
+            }}
+            className={`rounded-md px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              mode === 'exact_local'
+                ? 'bg-[#181B22] text-[#E5C158] border border-[#D4AF37]/40'
+                : 'text-neutral-400 hover:text-[#F1F2F4]'
+            }`}
+          >
+            Múltiplas Apostas (Exato)
+          </button>
         </div>
       </div>
+
+      {/* Etapa 5.8 — Motor Local de Probabilidades Exatas para Múltiplas Apostas */}
+      {mode === 'exact_local' && <LocalExactProbabilitiesPanel />}
 
       {/* Painel de seleção de modalidade (quando mode === 'modality') */}
       {mode === 'modality' && (
@@ -2204,7 +2224,7 @@ export const MathLabView: React.FC = () => {
       {/* Explorador Combinatório Interativo (Parâmetros Livres locais OU Modalidade com dados vindos do Python) */}
       {(mode === 'free' ||
         modalityAwaitingRules ||
-        (specializedAnalysis && specializedTab === 'probabilities')) && (
+        (mode === 'modality' && specializedAnalysis && specializedTab === 'probabilities')) && (
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="rounded-xl border border-white/8 bg-[#12141A] p-6 lg:col-span-4 space-y-5">
             <div className="flex items-center justify-between gap-2">

@@ -138,6 +138,46 @@ export interface DatasetStatusBreakdown {
   rejectedCount: number;
 }
 
+export interface DescriptiveTrendWindow {
+  window_index: number;
+  label: string;
+  first_contest: number;
+  last_contest: number;
+  contests_count: number;
+  sum_mean: number;
+  sum_delta_vs_overall: number;
+  expected_sum: number;
+  even_mean: number;
+  amplitude_mean: number;
+  unique_numbers_count: number;
+}
+
+export interface DescriptiveTrendsSummary {
+  theoretical_expected_sum: number;
+  theoretical_expected_evens: number;
+  overall_sum_mean: number | null;
+  overall_even_mean: number | null;
+  overall_amplitude_mean: number | null;
+  sum_linear_slope_per_contest: number | null;
+  sum_first_half_mean: number | null;
+  sum_second_half_mean: number | null;
+  sum_half_delta: number | null;
+  even_first_half_mean: number | null;
+  even_second_half_mean: number | null;
+  even_half_delta: number | null;
+  amplitude_first_half_mean: number | null;
+  amplitude_second_half_mean: number | null;
+  amplitude_half_delta: number | null;
+  trend_classification:
+    | 'amostra_insuficiente'
+    | 'estavel'
+    | 'inclinacao_ascendente_leve'
+    | 'inclinacao_descendente_leve';
+  window_size: number;
+  windows: DescriptiveTrendWindow[];
+  non_predictive_notice: string;
+}
+
 export interface StatisticsOverviewResponse {
   hasData: boolean;
   cacheHit: boolean;
@@ -192,6 +232,7 @@ export interface StatisticsOverviewResponse {
     triples_computed: boolean;
     computation_notice: string | null;
   };
+  trends?: DescriptiveTrendsSummary;
 }
 
 export interface ComparePeriodsResponse {

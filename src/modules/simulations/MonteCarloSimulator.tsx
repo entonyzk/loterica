@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { AlertCircle, ArrowUpDown, Play, RotateCcw } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowUpDown, Play, RotateCcw, Square } from 'lucide-react';
 import {
   ConvergenceCurveChart,
   HitDistributionComparisonChart,
@@ -15,6 +15,7 @@ import type {
   MonteCarloSimulateResponse,
   NumberFrequencyRow,
   SimulationApiErrorInfo,
+  SimulationEngineMode,
 } from './simulation-types';
 import {
   ADMIN_MAX_TRACK_MEMORY_SIMULATIONS,
@@ -31,6 +32,7 @@ import {
 
 interface MonteCarloSimulatorProps {
   bounds: ModalityBounds;
+  engineMode?: SimulationEngineMode;
   idToken: string | null;
   isAdmin: boolean;
   onRequireAuth: () => void;
@@ -44,6 +46,7 @@ const SIMULATION_PRESETS = [1_000, 10_000, 50_000, 100_000, 250_000];
 
 export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
   bounds,
+  engineMode = 'local',
   idToken,
   isAdmin,
   onRequireAuth,
@@ -70,6 +73,26 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
   const [freqSortKey, setFreqSortKey] = useState<FreqSortKey>('number');
   const [freqSortAsc, setFreqSortAsc] = useState(true);
   const [selectedPosition, setSelectedPosition] = useState(1);
+  const [cancelledNotice, setCancelledNotice] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const engineLabel = engineMode === 'local' ? 'local Node.js' : 'Python FastAPI';
+  const endpoint =
+    engineMode === 'local' ? '/api/simulations/local/monte-carlo' : '/api/simulations/monte-carlo';
+
+  React.useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  const handleCancel = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setCancelledNotice(true);
+    }
+  };
 
   const parsedNumSimulations = useMemo(() => {
     const trimmed = numSimulationsText.trim();
@@ -221,8 +244,11 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
 
     setLoading(true);
     setPendingCount(parsedNumSimulations);
+    setCancelledNotice(false);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     try {
-      const response = await fetch('/api/simulations/monte-carlo', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -230,6 +256,7 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
       const json = await response.json().catch(() => ({}));
@@ -241,15 +268,20 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
       setResult(json as MonteCarloSimulateResponse);
       setSelectedPosition(1);
     } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || controller.signal.aborted) {
+        setCancelledNotice(true);
+        return;
+      }
       setApiError({
         status: 0,
         code: 'NETWORK_ERROR',
         message:
           err instanceof Error
-            ? `Falha de rede ao consultar o servidor de simulações (${err.message}). Nenhuma simulação foi executada localmente.`
+            ? `Falha de rede ao consultar ${endpoint} (${err.message}).`
             : 'Falha de rede ao consultar o servidor de simulações.',
       });
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
       setPendingCount(null);
     }
@@ -276,8 +308,8 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
               Módulo 01 · Simulador Monte Carlo ({bounds.lotteryName})
             </h2>
             <p className="mt-0.5 text-xs text-neutral-400">
-              Amostragem equiprovável sem reposição via motor Python com seed determinística e
-              intervalos de confiança binomiais.
+              Amostragem equiprovável sem reposição via motor {engineLabel} com seed determinística
+              e intervalos de confiança binomiais (resultado experimental, sem poder preditivo).
             </p>
           </div>
           <button
@@ -511,8 +543,8 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
                   className="h-4 w-4 accent-[#D4AF37]"
                 />
                 <span>
-                  Rastrear pico de memória Python (Admin, até{' '}
-                  {formatIntPtBr(ADMIN_MAX_TRACK_MEMORY_SIMULATIONS)} sim.)
+                  Rastrear pico de memória {engineMode === 'local' ? 'Node.js' : 'Python'} (Admin,
+                  até {formatIntPtBr(ADMIN_MAX_TRACK_MEMORY_SIMULATIONS)} sim.)
                 </span>
               </label>
             )}
@@ -545,22 +577,46 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
           </div>
         )}
 
+        {cancelledNotice && !loading && (
+          <div
+            role="status"
+            className="rounded-lg border border-amber-500/35 bg-amber-950/20 px-4 py-3 text-xs text-amber-200"
+          >
+            Execução cancelada pelo usuário antes da conclusão.
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-4">
           <p className="text-xs text-neutral-400">
-            Execução real no servidor Python FastAPI · Sem aproximações locais no navegador.
+            Execução real no servidor ({engineLabel}) ·{' '}
+            {engineMode === 'local'
+              ? 'Resultado experimental — não representa previsão.'
+              : 'Sem fallback local automático em caso de indisponibilidade.'}
           </p>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-semibold text-[#0A0B0E] transition-colors hover:bg-[#E5C158] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-          >
-            <Play className="h-4 w-4" aria-hidden="true" />
-            <span>
-              {loading && pendingCount !== null
-                ? `Executando ${formatIntPtBr(pendingCount)} simulações...`
-                : 'Executar Simulação Monte Carlo'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {loading && (
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-2.5 text-sm font-medium text-red-200 hover:bg-red-950/50 cursor-pointer whitespace-nowrap"
+              >
+                <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cancelar</span>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-semibold text-[#0A0B0E] transition-colors hover:bg-[#E5C158] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Play className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {loading && pendingCount !== null
+                  ? `Executando ${formatIntPtBr(pendingCount)} simulações...`
+                  : 'Executar Simulação Monte Carlo'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {loading && pendingCount !== null && (
@@ -568,8 +624,8 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
             aria-live="polite"
             className="rounded-lg border border-[#D4AF37]/30 bg-[#D4AF37]/8 px-4 py-3 text-xs text-[#E5C158]"
           >
-            Processando {formatIntPtBr(pendingCount)} sorteios simulados no motor Python para{' '}
-            {bounds.lotteryName}. Aguarde a conclusão sem reenviar.
+            Processando {formatIntPtBr(pendingCount)} sorteios simulados no motor {engineLabel}{' '}
+            para {bounds.lotteryName}. Aguarde a conclusão ou clique em Cancelar.
           </div>
         )}
       </form>
@@ -611,7 +667,9 @@ export const MonteCarloSimulator: React.FC<MonteCarloSimulatorProps> = ({
               </p>
             </div>
             <div className="rounded-xl border border-white/8 bg-[#12141A] p-4">
-              <p className="text-xs text-neutral-400">Vazão do Motor Python</p>
+              <p className="text-xs text-neutral-400">
+                Vazão do Motor {result.execution_source === 'nodejs_local_engine' ? 'Node.js' : 'Python'}
+              </p>
               <p className="mt-2 font-mono-tabular text-xl font-semibold text-[#F1F2F4]">
                 {formatIntPtBr(result.metadata.simulations_per_second)} sim/s
               </p>

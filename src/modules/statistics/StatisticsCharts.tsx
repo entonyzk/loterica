@@ -1,5 +1,12 @@
 import React from 'react';
-import type { BandDistributionItem, EndingDistributionItem, FrequencyNumberItem, ParityBucket } from './types';
+import type {
+  BandDistributionItem,
+  CooccurrenceTupleItem,
+  DescriptiveTrendWindow,
+  EndingDistributionItem,
+  FrequencyNumberItem,
+  ParityBucket,
+} from './types';
 
 export const NumberFrequencyChart: React.FC<{
   items: FrequencyNumberItem[];
@@ -188,5 +195,208 @@ export const EndingsDistributionChart: React.FC<{ items: EndingDistributionItem[
         accent: e.observed_share >= e.expected_share ? 'gold' : 'violet',
       }))}
     />
+  );
+};
+
+export const IntervalDistributionChart: React.FC<{
+  items: Array<{ interval_contests: number; occurrences: number }>;
+}> = ({ items }) => {
+  if (items.length === 0) return null;
+  const slice = items.slice(0, 24);
+  const maxOcc = Math.max(...slice.map((i) => i.occurrences), 1);
+  const width = 760;
+  const height = 180;
+  const padLeft = 36;
+  const padRight = 14;
+  const padTop = 16;
+  const padBottom = 28;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+  const step = plotW / slice.length;
+  const barW = Math.max(6, Math.min(26, step * 0.72));
+
+  return (
+    <div className="w-full overflow-x-auto">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full min-w-[460px]"
+        role="img"
+        aria-label="Histograma de intervalos entre ocorrências de dezenas em concursos"
+      >
+        {[0.5, 1].map((r) => {
+          const y = padTop + plotH * (1 - r);
+          return (
+            <g key={r}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="rgba(255,255,255,0.06)"
+                strokeDasharray="3 3"
+              />
+              <text
+                x={padLeft - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-neutral-500 text-[9px]"
+                style={{ fontFamily: 'var(--font-mono)' }}
+              >
+                {Math.round(maxOcc * r)}
+              </text>
+            </g>
+          );
+        })}
+        {slice.map((item, idx) => {
+          const barH = Math.max(2, (item.occurrences / maxOcc) * plotH);
+          const x = padLeft + idx * step + (step - barW) / 2;
+          const y = padTop + plotH - barH;
+          return (
+            <g key={item.interval_contests}>
+              <title>{`Intervalo de ${item.interval_contests} concurso(s): ${item.occurrences} ocorrência(s)`}</title>
+              <rect x={x} y={y} width={barW} height={barH} rx={2} fill="#7C3AED" fillOpacity={0.85} />
+              <text
+                x={x + barW / 2}
+                y={height - 10}
+                textAnchor="middle"
+                className="fill-neutral-400 text-[9px]"
+                style={{ fontFamily: 'var(--font-mono)' }}
+              >
+                {item.interval_contests}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+};
+
+export const TopPairsChart: React.FC<{ items: CooccurrenceTupleItem[] }> = ({ items }) => {
+  if (items.length === 0) return null;
+  const top = items.slice(0, 10);
+  const maxVal = Math.max(
+    ...top.map((i) => Math.max(i.observed_count, i.expected_theoretical_count)),
+    1
+  );
+  return (
+    <HorizontalShareBars
+      rows={top.map((p) => ({
+        label: p.numbers.map((n) => String(n).padStart(2, '0')).join(' · '),
+        value: p.observed_count,
+        maxValue: maxVal,
+        detail: `${p.observed_count} obs. (esperado ${p.expected_theoretical_count.toFixed(2)})`,
+        accent: p.observed_count >= p.expected_theoretical_count ? 'gold' : 'violet',
+      }))}
+    />
+  );
+};
+
+export const DescriptiveTrendsChart: React.FC<{
+  windows: DescriptiveTrendWindow[];
+  expectedSum: number;
+}> = ({ windows, expectedSum }) => {
+  if (windows.length === 0) return null;
+  const values = windows.map((w) => w.sum_mean);
+  const minVal = Math.min(...values, expectedSum) * 0.92;
+  const maxVal = Math.max(...values, expectedSum) * 1.08;
+  const span = Math.max(1, maxVal - minVal);
+
+  const width = 760;
+  const height = 220;
+  const padLeft = 44;
+  const padRight = 18;
+  const padTop = 20;
+  const padBottom = 34;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const toY = (v: number) => padTop + plotH - ((v - minVal) / span) * plotH;
+  const toX = (idx: number) =>
+    windows.length === 1 ? padLeft + plotW / 2 : padLeft + (idx / (windows.length - 1)) * plotW;
+
+  const expectedY = toY(expectedSum);
+  const pathD = windows
+    .map((w, idx) => `${idx === 0 ? 'M' : 'L'} ${toX(idx).toFixed(1)} ${toY(w.sum_mean).toFixed(1)}`)
+    .join(' ');
+
+  return (
+    <div className="w-full overflow-x-auto">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full min-w-[520px]"
+        role="img"
+        aria-label="Evolução descritiva da soma média das dezenas por janela histórica"
+      >
+        {[0, 0.5, 1].map((r) => {
+          const val = minVal + span * r;
+          const y = toY(val);
+          return (
+            <g key={r}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={width - padRight}
+                y2={y}
+                stroke="rgba(255,255,255,0.06)"
+                strokeDasharray="3 3"
+              />
+              <text
+                x={padLeft - 6}
+                y={y + 3}
+                textAnchor="end"
+                className="fill-neutral-500 text-[9px]"
+                style={{ fontFamily: 'var(--font-mono)' }}
+              >
+                {val.toFixed(0)}
+              </text>
+            </g>
+          );
+        })}
+
+        <line
+          x1={padLeft}
+          y1={expectedY}
+          x2={width - padRight}
+          y2={expectedY}
+          stroke="#8B5CF6"
+          strokeWidth={1.2}
+          strokeDasharray="5 4"
+        />
+        <text
+          x={width - padRight}
+          y={Math.max(12, expectedY - 5)}
+          textAnchor="end"
+          className="fill-[#A78BFA] text-[9px]"
+          style={{ fontFamily: 'var(--font-mono)' }}
+        >
+          Soma esperada teórica: {expectedSum.toFixed(1)}
+        </text>
+
+        {windows.length > 1 && (
+          <path d={pathD} fill="none" stroke="#D4AF37" strokeWidth={2.2} strokeLinejoin="round" />
+        )}
+
+        {windows.map((w, idx) => {
+          const cx = toX(idx);
+          const cy = toY(w.sum_mean);
+          return (
+            <g key={w.window_index}>
+              <title>{`Janela ${w.label} (N=${w.contests_count}): soma média ${w.sum_mean.toFixed(2)} | pares médios ${w.even_mean.toFixed(2)}`}</title>
+              <circle cx={cx} cy={cy} r={4} fill="#E5C158" stroke="#0A0B0E" strokeWidth={1.5} />
+              <text
+                x={cx}
+                y={height - 12}
+                textAnchor="middle"
+                className="fill-neutral-400 text-[8.5px]"
+                style={{ fontFamily: 'var(--font-mono)' }}
+              >
+                J{w.window_index}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 };

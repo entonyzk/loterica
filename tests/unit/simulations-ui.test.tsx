@@ -696,9 +696,18 @@ function installSimulationFetchMock(options?: {
         );
       }
 
-      if (url === '/api/simulations/monte-carlo') {
+      if (url === '/api/simulations/monte-carlo' || url === '/api/simulations/local/monte-carlo') {
+        const isLocal = url.includes('/local/');
         if (simulateDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, simulateDelayMs));
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, simulateDelayMs);
+            if (init?.signal) {
+              init.signal.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            }
+          });
         }
         if (simulateStatus !== 200) {
           return new Response(
@@ -712,30 +721,49 @@ function installSimulationFetchMock(options?: {
           );
         }
         const reqBody = init?.body ? JSON.parse(String(init.body)) : {};
+        const simRes = buildMockSimulateResponse(
+          typeof reqBody.seed === 'string' ? reqBody.seed : '9223372036854775807',
+          Boolean(reqBody.considerOrder || options?.considerOrderInResponse)
+        );
         return new Response(
           JSON.stringify(
-            buildMockSimulateResponse(
-              typeof reqBody.seed === 'string' ? reqBody.seed : '9223372036854775807',
-              Boolean(reqBody.considerOrder || options?.considerOrderInResponse)
-            )
+            isLocal
+              ? {
+                  ...simRes,
+                  execution_source: 'nodejs_local_engine',
+                  runtime: 'nodejs',
+                }
+              : simRes
           ),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
-      if (url === '/api/simulations/compare') {
+      if (url === '/api/simulations/compare' || url === '/api/simulations/local/compare') {
+        const isLocal = url.includes('/local/');
         const reqBody = init?.body ? JSON.parse(String(init.body)) : {};
+        const cmpRes = buildMockCompareResponse(Boolean(reqBody.independentStreams));
         return new Response(
-          JSON.stringify(buildMockCompareResponse(Boolean(reqBody.independentStreams))),
+          JSON.stringify(
+            isLocal
+              ? { ...cmpRes, execution_source: 'nodejs_local_engine', runtime: 'nodejs' }
+              : cmpRes
+          ),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
-      if (url === '/api/scenarios/compare') {
-        return new Response(JSON.stringify(buildMockScenarioResponse(scenarioCostAvailable)), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+      if (url === '/api/scenarios/compare' || url === '/api/scenarios/local/compare') {
+        const isLocal = url.includes('/local/');
+        const scnRes = buildMockScenarioResponse(scenarioCostAvailable);
+        return new Response(
+          JSON.stringify(
+            isLocal
+              ? { ...scnRes, execution_source: 'nodejs_local_engine', runtime: 'nodejs' }
+              : scnRes
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
       }
 
       return new Response(JSON.stringify({ total: 0, items: [] }), {
@@ -805,6 +833,19 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
     expect(
       await screen.findByRole('heading', { name: /Módulo 03 · Laboratório de Cenários/i })
     ).toBeInTheDocument();
+
+    // Distinção metodológica obrigatória (Etapa 6.1)
+    expect(screen.getByText('Probabilidade matemática exata')).toBeInTheDocument();
+    expect(screen.getByText('Frequência histórica observada')).toBeInTheDocument();
+    expect(screen.getByText('Resultado experimental de simulação')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Local Node.js' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByRole('button', { name: 'Python FastAPI' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
   });
 
   it('bloqueia execução quando usuário não está autenticado e aciona signInWithGoogle', async () => {
@@ -850,7 +891,7 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
 
     await waitFor(() => {
       const simCall = fetchMock.mock.calls.find(([url]) =>
-        String(url).includes('/api/simulations/monte-carlo')
+        String(url).includes('/api/simulations/local/monte-carlo')
       );
       expect(simCall).toBeDefined();
       const [, init] = simCall!;
@@ -878,8 +919,9 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
     fireEvent.click(runBtn);
 
     expect(
-      await screen.findByText(/Processando 10\.000 sorteios simulados no motor Python/i)
+      await screen.findByText(/Processando 10\.000 sorteios simulados no motor local Node\.js/i)
     ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancelar' })).toBeInTheDocument();
 
     expect(
       await screen.findByRole('heading', { name: /Distribuição Posicional por Ordem de Extração/i })
@@ -887,12 +929,27 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
 
     const fetchMock = vi.mocked(globalThis.fetch);
     expect(
-      fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/simulations/monte-carlo'))
-        .length
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes('/api/simulations/local/monte-carlo')
+      ).length
     ).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copiar SHA-256' }));
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(SAMPLE_SHA256);
+  });
+
+  it('permite cancelar execução local em andamento via AbortController', async () => {
+    installSimulationFetchMock({ simulateDelayMs: 500 });
+    render(<SimulationsView />);
+    await screen.findByRole('heading', { name: /Módulo 01 · Simulador Monte Carlo/i });
+
+    fireEvent.click(screen.getByRole('button', { name: /Executar Simulação Monte Carlo/i }));
+    const cancelBtn = await screen.findByRole('button', { name: 'Cancelar' });
+    fireEvent.click(cancelBtn);
+
+    expect(
+      await screen.findByText(/Execução cancelada pelo usuário antes da conclusão/i)
+    ).toBeInTheDocument();
   });
 
   it('executa CRUD de configurações (adicionar, duplicar, remover, nomes únicos) e exibe derived_seeds no Comparador', async () => {
@@ -962,7 +1019,7 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
 
     const fetchMock = vi.mocked(globalThis.fetch);
     const scnCall = fetchMock.mock.calls.find(([url]) =>
-      String(url).includes('/api/scenarios/compare')
+      String(url).includes('/api/scenarios/local/compare')
     );
     expect(scnCall).toBeDefined();
     const sentPayload = JSON.parse(String(scnCall![1]?.body));
@@ -987,10 +1044,19 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
       });
       render(<SimulationsView />);
       await screen.findByRole('heading', { name: /Módulo 01 · Simulador Monte Carlo/i });
+      // Seleciona explicitamente Python FastAPI e confirma ausência de fallback local
+      fireEvent.click(screen.getByRole('button', { name: 'Python FastAPI' }));
       fireEvent.click(screen.getByRole('button', { name: /Executar Simulação Monte Carlo/i }));
       const alertBox = await screen.findByRole('alert');
       expect(alertBox).toHaveTextContent(c.code);
       expect(alertBox).toHaveTextContent(c.expectedText);
+      const fetchMock = vi.mocked(globalThis.fetch);
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url) === '/api/simulations/monte-carlo')
+      ).toBe(true);
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url) === '/api/simulations/local/monte-carlo')
+      ).toBe(false);
     }
   });
 
@@ -998,14 +1064,14 @@ describe('Unitários UI — Simulações Monte Carlo, Comparador e Laboratório 
     mockedRole = 'user';
     render(<SimulationsView />);
     await screen.findByRole('heading', { name: /Módulo 01 · Simulador Monte Carlo/i });
-    expect(screen.queryByLabelText(/Rastrear pico de memória Python/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Rastrear pico de memória/i)).not.toBeInTheDocument();
 
     cleanup();
     mockedRole = 'admin';
     render(<SimulationsView />);
     await screen.findByRole('heading', { name: /Módulo 01 · Simulador Monte Carlo/i });
     const trackCheckbox = screen.getByLabelText(
-      /Rastrear pico de memória Python/i
+      /Rastrear pico de memória Node\.js/i
     ) as HTMLInputElement;
     expect(trackCheckbox).toBeInTheDocument();
     expect(trackCheckbox.disabled).toBe(false);

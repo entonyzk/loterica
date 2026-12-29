@@ -13,7 +13,7 @@ import {
 } from '../../../src/db/schema.ts';
 import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
 import { selectActiveVerifiedRuleVersion } from '../../../src/modules/probabilities/rule-validity.ts';
-import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
+import { optionalAuth, requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody, validateQuery } from '../../middleware/validate.ts';
 import {
   ELIGIBLE_STATISTICS_VALIDATION_STATUSES,
@@ -35,6 +35,17 @@ import {
   type PythonStatisticsBasePayload,
   type PythonStatisticsContestInput,
 } from './client.ts';
+import {
+  LocalStatisticsValidationError,
+  auditContestsSeriesLocal,
+  compareHistoricalPeriodsLocal,
+  computeContestDistributionsLocal,
+  computeCooccurrencesLocal,
+  computeDescriptiveTrendsLocal,
+  computeFrequenciesAndChiSquareLocal,
+  computeIntervalsAndRecencyLocal,
+  computeStatisticsOverviewLocal,
+} from './local-descriptive.ts';
 
 export const statisticsRouter = Router();
 
@@ -57,6 +68,7 @@ const statsQuerySchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((v) => v === 'true'),
+  engine: z.enum(['local', 'python']).default('python'),
 });
 
 const comparePeriodsBodySchema = z.object({
@@ -76,6 +88,22 @@ const comparePeriodsBodySchema = z.object({
     .min(2)
     .max(4),
   saveToHistory: z.boolean().optional(),
+  engine: z.enum(['local', 'python']).default('python'),
+});
+
+const auditSeriesBodySchema = z.object({
+  contests: z
+    .array(
+      z.object({
+        contest_number: z.unknown(),
+        draw_date: z.string().max(64).nullable().optional(),
+        numbers: z.unknown().optional(),
+        validation_status: z.string().max(40).optional(),
+        source_name: z.string().max(120).nullable().optional(),
+      })
+    )
+    .min(1)
+    .max(10_000),
 });
 
 async function loadModalityForStatistics(lotteryIdParam: string) {
@@ -403,19 +431,21 @@ async function saveAnalysisIfRequested(params: {
 
 async function executeStatisticsRoute(
   req: AuthRequest,
-  endpoint: 'overview' | 'frequencies' | 'intervals' | 'distributions' | 'cooccurrences',
+  endpoint: 'overview' | 'frequencies' | 'intervals' | 'distributions' | 'cooccurrences' | 'trends',
   query: z.infer<typeof statsQuerySchema>
 ) {
   const { lottery, activeRule, latestDataset } = await loadModalityForStatistics(
     req.params.lotteryId
   );
 
+  const effectiveEngine = endpoint === 'trends' ? 'local' : query.engine;
   const datasetVersionTag = latestDataset?.versionTag ?? 'empty';
   const cacheDescriptor = await prepareStatisticsCacheKey({
     lotteryId: lottery.id,
     datasetVersion: datasetVersionTag,
     endpoint,
     queryKey: {
+      engine: effectiveEngine,
       periodPreset: query.periodPreset,
       startContest: query.startContest ?? null,
       endContest: query.endContest ?? null,
@@ -493,20 +523,42 @@ async function executeStatisticsRoute(
     contests: fetched.contests,
   };
 
-  let pythonResult: Record<string, unknown>;
-  if (endpoint === 'overview') {
-    pythonResult = await requestPythonStatisticsOverview(payload);
+  let engineResult: Record<string, unknown>;
+  if (effectiveEngine === 'local') {
+    if (endpoint === 'overview') {
+      engineResult = computeStatisticsOverviewLocal(payload);
+    } else if (endpoint === 'frequencies') {
+      engineResult = computeFrequenciesAndChiSquareLocal({
+        ...payload,
+        sort_by: query.sortBy,
+      });
+    } else if (endpoint === 'intervals') {
+      engineResult = computeIntervalsAndRecencyLocal(payload);
+    } else if (endpoint === 'distributions') {
+      engineResult = computeContestDistributionsLocal(payload);
+    } else if (endpoint === 'trends') {
+      engineResult = computeDescriptiveTrendsLocal(payload);
+    } else {
+      engineResult = computeCooccurrencesLocal({
+        ...payload,
+        focus_number: query.focusNumber ?? null,
+        top_limit: query.topLimit,
+        include_triples: query.includeTriples,
+      });
+    }
+  } else if (endpoint === 'overview') {
+    engineResult = await requestPythonStatisticsOverview(payload);
   } else if (endpoint === 'frequencies') {
-    pythonResult = await requestPythonStatisticsFrequencies({
+    engineResult = await requestPythonStatisticsFrequencies({
       ...payload,
       sort_by: query.sortBy,
     });
   } else if (endpoint === 'intervals') {
-    pythonResult = await requestPythonStatisticsIntervals(payload);
+    engineResult = await requestPythonStatisticsIntervals(payload);
   } else if (endpoint === 'distributions') {
-    pythonResult = await requestPythonStatisticsDistributions(payload);
+    engineResult = await requestPythonStatisticsDistributions(payload);
   } else {
-    pythonResult = await requestPythonStatisticsCooccurrences({
+    engineResult = await requestPythonStatisticsCooccurrences({
       ...payload,
       focus_number: query.focusNumber ?? null,
       top_limit: query.topLimit,
@@ -526,7 +578,7 @@ async function executeStatisticsRoute(
       universeMax: activeRule.numberUniverseMax!,
       drawnCount: activeRule.drawnNumbersCount!,
     },
-    ...pythonResult,
+    ...engineResult,
   };
 
   await writeStatisticsCache(cacheDescriptor, finalResponse);
@@ -537,6 +589,7 @@ async function executeStatisticsRoute(
     lotteryId: lottery.id,
     analysisType: `descriptive_statistics_${endpoint}`,
     parameters: {
+      engine: effectiveEngine,
       periodPreset: query.periodPreset,
       startContest: query.startContest ?? null,
       endContest: query.endContest ?? null,
@@ -553,6 +606,12 @@ async function executeStatisticsRoute(
 
 function handleStatisticsError(res: Parameters<typeof statisticsRouter.get>[1] extends (...args: infer A) => unknown ? A[1] : never, error: unknown) {
   if (error instanceof MathEngineError) {
+    return res.status(error.statusCode).json({
+      error: error.code,
+      message: error.message,
+    });
+  }
+  if (error instanceof LocalStatisticsValidationError) {
     return res.status(error.statusCode).json({
       error: error.code,
       message: error.message,
@@ -645,6 +704,53 @@ statisticsRouter.get(
   }
 );
 
+statisticsRouter.get(
+  '/:lotteryId/trends',
+  optionalAuth,
+  validateQuery(statsQuerySchema),
+  async (req: AuthRequest, res) => {
+    try {
+      const q = (req as unknown as { validatedQuery: z.infer<typeof statsQuerySchema> })
+        .validatedQuery;
+      const result = await executeStatisticsRoute(req, 'trends', q);
+      return res.json(result);
+    } catch (error) {
+      return handleStatisticsError(res, error);
+    }
+  }
+);
+
+statisticsRouter.post(
+  '/:lotteryId/audit-series',
+  requireAuth,
+  validateBody(auditSeriesBodySchema),
+  async (req: AuthRequest, res) => {
+    try {
+      const body = req.body as z.infer<typeof auditSeriesBodySchema>;
+      const { lottery, activeRule } = await loadModalityForStatistics(req.params.lotteryId);
+      const report = auditContestsSeriesLocal({
+        universe_min: activeRule.numberUniverseMin!,
+        universe_max: activeRule.numberUniverseMax!,
+        drawn_count: activeRule.drawnNumbersCount!,
+        contests: body.contests,
+      });
+      return res.json({
+        lottery: {
+          id: lottery.id,
+          code: lottery.code,
+          name: lottery.name,
+          universeMin: activeRule.numberUniverseMin!,
+          universeMax: activeRule.numberUniverseMax!,
+          drawnCount: activeRule.drawnNumbersCount!,
+        },
+        ...report,
+      });
+    } catch (error) {
+      return handleStatisticsError(res, error);
+    }
+  }
+);
+
 statisticsRouter.post(
   '/:lotteryId/compare-periods',
   optionalAuth,
@@ -664,7 +770,7 @@ statisticsRouter.post(
         lotteryId: lottery.id,
         datasetVersion: datasetVersionTag,
         endpoint: 'compare-periods',
-        queryKey: { periods: body.periods },
+        queryKey: { engine: body.engine, periods: body.periods },
       });
 
       const cached = await readStatisticsCache<Record<string, unknown>>(cacheDescriptor);
@@ -674,7 +780,7 @@ statisticsRouter.post(
           saveToHistory: body.saveToHistory,
           lotteryId: lottery.id,
           analysisType: 'descriptive_statistics_compare_periods',
-          parameters: { periods: body.periods, datasetVersion: datasetVersionTag },
+          parameters: { engine: body.engine, periods: body.periods, datasetVersion: datasetVersionTag },
           resultSummary: {
             periodsCount: body.periods.length,
           },
@@ -697,7 +803,7 @@ statisticsRouter.post(
         })
       );
 
-      const pythonRes = await requestPythonComparePeriods({
+      const comparePayload = {
         lottery_code: lottery.code,
         universe_min: activeRule.numberUniverseMin!,
         universe_max: activeRule.numberUniverseMax!,
@@ -705,7 +811,12 @@ statisticsRouter.post(
         dataset_version: latestDataset?.versionTag ?? null,
         last_updated_at: lastUpdatedAt,
         periods: periodsData.map((p) => ({ label: p.label, contests: p.contests })),
-      });
+      };
+
+      const engineRes =
+        body.engine === 'local'
+          ? compareHistoricalPeriodsLocal(comparePayload)
+          : await requestPythonComparePeriods(comparePayload);
 
       const finalResponse = {
         cacheHit: false,
@@ -715,7 +826,7 @@ statisticsRouter.post(
           code: lottery.code,
           name: lottery.name,
         },
-        ...pythonRes,
+        ...engineRes,
       };
       await writeStatisticsCache(cacheDescriptor, finalResponse);
 
@@ -724,7 +835,7 @@ statisticsRouter.post(
         saveToHistory: body.saveToHistory,
         lotteryId: lottery.id,
         analysisType: 'descriptive_statistics_compare_periods',
-        parameters: { periods: body.periods, datasetVersion: datasetVersionTag },
+        parameters: { engine: body.engine, periods: body.periods, datasetVersion: datasetVersionTag },
         resultSummary: {
           periodsCount: body.periods.length,
         },

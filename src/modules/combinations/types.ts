@@ -162,7 +162,7 @@ export interface BetSetAnalysisResult {
     price_source: string | null;
   };
   axiom_notice: string;
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'nodejs_local_bigint' | 'python_fastapi_engine';
 }
 
 export interface CombinationsAnalyzeResponse {
@@ -208,7 +208,7 @@ export interface CombinationsAnalyzeResponse {
   };
   bet_set_analysis: BetSetAnalysisResult | null;
   axiom_notice: string;
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'nodejs_local_bigint' | 'python_fastapi_engine';
   modalityContext?: CombinationsModalityContext;
 }
 
@@ -246,7 +246,7 @@ export interface CombinationsCoverageResponse {
   covered_sample: Array<{ subset: number[]; occurrences: number }>;
   uncovered_sample: number[][];
   coverage_vs_guarantee_notice: string;
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'nodejs_local_bigint' | 'python_fastapi_engine';
   modalityContext?: CombinationsModalityContext;
 }
 
@@ -289,7 +289,7 @@ export interface CombinationsGenerateResponse {
   coverage_summary: CombinationsCoverageResponse;
   generated_bets: number[][];
   bet_set_analysis: BetSetAnalysisResult;
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'nodejs_local_bigint' | 'python_fastapi_engine';
   modalityContext?: CombinationsModalityContext;
 }
 
@@ -371,7 +371,7 @@ export interface CombinationsCompareResponse {
   universe_comparison_notice: string | null;
   strategies: StrategyEvaluatedItem[];
   axiom_notice: string;
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'nodejs_local_bigint' | 'python_fastapi_engine';
   modalityContext?: CombinationsModalityContext;
 }
 

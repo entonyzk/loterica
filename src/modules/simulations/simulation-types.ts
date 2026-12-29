@@ -1,5 +1,7 @@
 export type SimulationSubModuleId = 'simulator' | 'comparator' | 'scenario-lab';
 
+export type SimulationEngineMode = 'local' | 'python';
+
 export type ConfidenceLevelOption = 0.9 | 0.95 | 0.99;
 
 export interface CatalogRuleSummary {
@@ -303,7 +305,8 @@ export interface PublicModalityContextSummary {
 export type SimulationReceiptStatus = 'stored' | 'failed' | 'unavailable';
 
 export interface MonteCarloSimulateResponse {
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'python_fastapi_engine' | 'nodejs_local_engine';
+  runtime?: string;
   seedText: string;
   modalityContext?: PublicModalityContextSummary;
   persistenceAvailable?: boolean;
@@ -398,7 +401,8 @@ export interface CompareConfigurationEntry {
 }
 
 export interface MonteCarloCompareResponse {
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'python_fastapi_engine' | 'nodejs_local_engine';
+  runtime?: string;
   comparison_id: string;
   lottery_code: string;
   num_simulations: number;
@@ -549,7 +553,8 @@ export interface ScenarioExplicitCombinationsAnalysis {
 }
 
 export interface ScenarioCompareResponse {
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'python_fastapi_engine' | 'nodejs_local_engine';
+  runtime?: string;
   comparison_id: string;
   lottery_code: string;
   num_simulations: number;

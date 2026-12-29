@@ -238,6 +238,57 @@ function buildStatsSampleOverview(count: number) {
       triples_computed: true,
       computation_notice: null,
     },
+    trends: isEmpty
+      ? undefined
+      : {
+          theoretical_expected_sum: 183,
+          theoretical_expected_evens: 3,
+          overall_sum_mean: 178.4,
+          overall_even_mean: 3.0,
+          overall_amplitude_mean: 47.4,
+          sum_linear_slope_per_contest: 1.25,
+          sum_first_half_mean: 175.0,
+          sum_second_half_mean: 181.8,
+          sum_half_delta: 6.8,
+          even_first_half_mean: 3.0,
+          even_second_half_mean: 3.0,
+          even_half_delta: 0.0,
+          amplitude_first_half_mean: 46.0,
+          amplitude_second_half_mean: 48.8,
+          amplitude_half_delta: 2.8,
+          trend_classification: 'estavel',
+          window_size: 2,
+          windows: [
+            {
+              window_index: 1,
+              label: '#2666–#2667',
+              first_contest: 2666,
+              last_contest: 2667,
+              contests_count: 2,
+              sum_mean: 175.0,
+              sum_delta_vs_overall: -3.4,
+              expected_sum: 183,
+              even_mean: 3.0,
+              amplitude_mean: 46.0,
+              unique_numbers_count: 12,
+            },
+            {
+              window_index: 2,
+              label: '#2668–#2670',
+              first_contest: 2668,
+              last_contest: 2670,
+              contests_count: 3,
+              sum_mean: 180.7,
+              sum_delta_vs_overall: 2.3,
+              expected_sum: 183,
+              even_mean: 3.0,
+              amplitude_mean: 48.3,
+              unique_numbers_count: 15,
+            },
+          ],
+          non_predictive_notice:
+            'Tendências descritivas não representam previsão do próximo sorteio.',
+        },
   };
 }
 
@@ -379,7 +430,7 @@ describe('Unitários UI — Etapa 4 (Laboratório Estatístico, Central de Dados
 
     // Aba Coocorrência e busca por número foco
     fireEvent.click(screen.getByRole('tab', { name: /Coocorrência/i }));
-    expect(await screen.findByText(/04 · 46/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/04 · 46/i)).length).toBeGreaterThanOrEqual(2);
 
     fireEvent.change(screen.getByLabelText('Dezena foco'), {
       target: { value: '4' },
@@ -387,14 +438,20 @@ describe('Unitários UI — Etapa 4 (Laboratório Estatístico, Central de Dados
     fireEvent.click(screen.getByRole('button', { name: 'Analisar Foco' }));
     expect(await screen.findByText('+46')).toBeInTheDocument();
 
-    // Aba Comparador de Períodos
-    fireEvent.click(screen.getByRole('tab', { name: /Comparador de Períodos/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Comparar no Motor Python/i }));
-    expect(await screen.findByText(/Tamanhos amostrais heterogêneos/i)).toBeInTheDocument();
+    // Aba Tendências Descritivas
+    fireEvent.click(screen.getByRole('tab', { name: /Tendências Descritivas/i }));
+    expect(await screen.findByText(/Aviso Não Preditivo:/i)).toBeInTheDocument();
+    expect(screen.getByText(/J1 · #2666–#2667/i)).toBeInTheDocument();
 
-    // Testa estado 503 sem fallback
+    // Aba Comparador de Períodos (padrão Local Node.js)
+    fireEvent.click(screen.getByRole('tab', { name: /Comparador de Períodos/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Comparar \(Local Node\.js\)/i }));
+    expect(await screen.findByText(/Tamanhos amostrais heterogêneos/i)).toBeInTheDocument();
+    expect(screen.getByText(/Maiores altas relativas/i)).toBeInTheDocument();
+
+    // Alterna para Python FastAPI e testa estado 503 sem fallback
     mode = 'unavailable';
-    fireEvent.click(screen.getByRole('button', { name: /Atualizar Análise/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Python FastAPI' }));
     expect(
       await screen.findByRole('heading', { name: /Motor Estatístico Python Indisponível/i })
     ).toBeInTheDocument();

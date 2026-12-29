@@ -25,6 +25,12 @@ import {
   validateSimulationBetsAgainstModality,
 } from './simulations-client.ts';
 import {
+  LocalSimulationError,
+  compareLocalGameConfigurations,
+  runLocalMonteCarloSimulation,
+  runLocalScenarioComparison,
+} from './local-simulations.ts';
+import {
   ConcurrencyLeaseLostError,
   ConcurrencyStorageError,
   PgSimulationConcurrencyGuard,
@@ -148,6 +154,12 @@ function handleSimulationError(error: unknown, res: Response, routeLabel: string
       message: error.message,
     });
   }
+  if (error instanceof LocalSimulationError) {
+    return res.status(error.statusCode).json({
+      error: error.code,
+      message: error.message,
+    });
+  }
   if (error instanceof MathEngineError) {
     return res.status(error.statusCode).json({
       error: error.code,
@@ -159,6 +171,38 @@ function handleSimulationError(error: unknown, res: Response, routeLabel: string
     error: 'MATH_ENGINE_UNAVAILABLE',
     message: 'Falha de comunicação com o motor matemático Python.',
   });
+}
+
+function createRequestAbortScope(res: Response, leaseSignal?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded && !controller.signal.aborted) {
+      controller.abort(new LocalSimulationError('LOCAL_SIMULATION_ABORTED', 499, 'Conexão encerrada pelo cliente durante a simulação local.'));
+    }
+  };
+  const onLeaseAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort(leaseSignal?.reason);
+    }
+  };
+  res.on('close', onClose);
+  if (leaseSignal) {
+    if (leaseSignal.aborted) {
+      controller.abort(leaseSignal.reason);
+    } else {
+      leaseSignal.addEventListener('abort', onLeaseAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      res.off('close', onClose);
+      leaseSignal?.removeEventListener('abort', onLeaseAbort);
+    },
+  };
 }
 
 export type SimulationReceiptStatus = 'stored' | 'failed' | 'unavailable';
@@ -557,6 +601,336 @@ export function createSimulationRouters(
       } catch (error) {
         return handleSimulationError(error, res, '/api/scenarios/compare');
       } finally {
+        await concurrencyGuard.release(uid, lease);
+      }
+    }
+  );
+
+  /**
+   * POST /api/simulations/local/monte-carlo
+   * Executa simulação Monte Carlo localmente em Node.js (Etapa 6.1) com autenticação e limites seguros.
+   */
+  simulationsRouter.post(
+    '/local/monte-carlo',
+    requireAuth,
+    simulationRateLimiter,
+    heavySimulationRateLimiter,
+    validateBody(publicMonteCarloSimulateRequestSchema),
+    async (req: AuthRequest, res: Response) => {
+      const payload = req.body as PublicMonteCarloSimulateRequest;
+      const uid = req.dbUser?.uid;
+      if (!uid) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Autenticação obrigatória para executar simulações locais.',
+        });
+      }
+
+      if (!enforceTrackMemoryPolicy(req, res, payload.trackMemory, payload.numSimulations)) {
+        return;
+      }
+
+      let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+      try {
+        acquired = await concurrencyGuard.tryAcquire(uid);
+      } catch (error) {
+        if (error instanceof ConcurrencyStorageError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        return res.status(503).json({
+          error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+          message: 'Controle compartilhado de concorrência indisponível.',
+        });
+      }
+      if (!acquired.ok) {
+        return res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message:
+            acquired.reason === 'user'
+              ? 'Você já possui uma simulação em andamento. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+        });
+      }
+      const lease: ConcurrencyLeaseHandle | undefined =
+        'lease' in acquired ? acquired.lease : undefined;
+      const abortScope = createRequestAbortScope(res, lease?.signal);
+
+      try {
+        const modality = await validateSimulationModalityCoherence(
+          payload.lotteryCode,
+          repository
+        );
+        const betValidationErr = validateSimulationBetsAgainstModality(modality, {
+          chosenCount: payload.chosenCount,
+          referenceBet: payload.referenceBet,
+        });
+        if (betValidationErr) {
+          return res.status(400).json({
+            error: betValidationErr.code,
+            message: betValidationErr.message,
+          });
+        }
+
+        lease?.assertHealthy();
+        const result = await runLocalMonteCarloSimulation({
+          modality,
+          input: payload,
+          signal: abortScope.signal,
+        });
+        lease?.assertHealthy();
+        const persistenceInfo = await recordReceiptSafely({
+          routeLabel: '/api/simulations/local/monte-carlo',
+          userId: req.dbUser?.id,
+          receiptStore,
+          buildReceipt: () => {
+            const { seedText: _seedText, modalityContext: _modalityContext, ...enginePayload } =
+              result;
+            return buildMonteCarloReceipt({
+              userId: req.dbUser!.id,
+              uid,
+              modality,
+              input: payload,
+              response: enginePayload,
+            });
+          },
+        });
+        return res.json({
+          ...result,
+          persistenceAvailable: persistenceInfo.persistenceAvailable,
+          receiptStatus: persistenceInfo.receiptStatus,
+          ...(persistenceInfo.receiptReason ? { receiptReason: persistenceInfo.receiptReason } : {}),
+          ...(persistenceInfo.receiptMessage
+            ? { receiptMessage: persistenceInfo.receiptMessage }
+            : {}),
+        });
+      } catch (error) {
+        if (res.writableEnded) return;
+        return handleSimulationError(error, res, '/api/simulations/local/monte-carlo');
+      } finally {
+        abortScope.cleanup();
+        await concurrencyGuard.release(uid, lease);
+      }
+    }
+  );
+
+  /**
+   * POST /api/simulations/local/compare
+   * Compara de 1 a 10 configurações localmente em Node.js (Etapa 6.1).
+   */
+  simulationsRouter.post(
+    '/local/compare',
+    requireAuth,
+    simulationRateLimiter,
+    heavySimulationRateLimiter,
+    validateBody(publicMonteCarloCompareRequestSchema),
+    async (req: AuthRequest, res: Response) => {
+      const payload = req.body as PublicMonteCarloCompareRequest;
+      const uid = req.dbUser?.uid;
+      if (!uid) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Autenticação obrigatória para executar comparações locais.',
+        });
+      }
+
+      if (!enforceTrackMemoryPolicy(req, res, payload.trackMemory, payload.numSimulations)) {
+        return;
+      }
+
+      let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+      try {
+        acquired = await concurrencyGuard.tryAcquire(uid);
+      } catch (error) {
+        if (error instanceof ConcurrencyStorageError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        return res.status(503).json({
+          error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+          message: 'Controle compartilhado de concorrência indisponível.',
+        });
+      }
+      if (!acquired.ok) {
+        return res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message:
+            acquired.reason === 'user'
+              ? 'Você já possui uma simulação em andamento. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+        });
+      }
+      const lease: ConcurrencyLeaseHandle | undefined =
+        'lease' in acquired ? acquired.lease : undefined;
+      const abortScope = createRequestAbortScope(res, lease?.signal);
+
+      try {
+        const modality = await validateSimulationModalityCoherence(
+          payload.lotteryCode,
+          repository
+        );
+        const betValidationErr = validateSimulationBetsAgainstModality(modality, {
+          configurations: payload.configurations,
+        });
+        if (betValidationErr) {
+          return res.status(400).json({
+            error: betValidationErr.code,
+            message: betValidationErr.message,
+          });
+        }
+
+        lease?.assertHealthy();
+        const result = await compareLocalGameConfigurations({
+          modality,
+          input: payload,
+          signal: abortScope.signal,
+        });
+        lease?.assertHealthy();
+        const persistenceInfo = await recordReceiptSafely({
+          routeLabel: '/api/simulations/local/compare',
+          userId: req.dbUser?.id,
+          receiptStore,
+          buildReceipt: () => {
+            const { seedText: _seedText, modalityContext: _modalityContext, ...enginePayload } =
+              result;
+            return buildCompareReceipt({
+              userId: req.dbUser!.id,
+              uid,
+              modality,
+              input: payload,
+              response: enginePayload,
+            });
+          },
+        });
+        return res.json({
+          ...result,
+          persistenceAvailable: persistenceInfo.persistenceAvailable,
+          receiptStatus: persistenceInfo.receiptStatus,
+          ...(persistenceInfo.receiptReason ? { receiptReason: persistenceInfo.receiptReason } : {}),
+          ...(persistenceInfo.receiptMessage
+            ? { receiptMessage: persistenceInfo.receiptMessage }
+            : {}),
+        });
+      } catch (error) {
+        if (res.writableEnded) return;
+        return handleSimulationError(error, res, '/api/simulations/local/compare');
+      } finally {
+        abortScope.cleanup();
+        await concurrencyGuard.release(uid, lease);
+      }
+    }
+  );
+
+  /**
+   * POST /api/scenarios/local/compare
+   * Laboratório de Cenários local em Node.js (Etapa 6.1): Monte Carlo + cobertura BigInt + tarifas oficiais.
+   */
+  scenariosRouter.post(
+    '/local/compare',
+    requireAuth,
+    simulationRateLimiter,
+    heavySimulationRateLimiter,
+    validateBody(publicScenarioCompareRequestSchema),
+    async (req: AuthRequest, res: Response) => {
+      const payload = req.body as PublicScenarioCompareRequest;
+      const uid = req.dbUser?.uid;
+      if (!uid) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Autenticação obrigatória para executar o Laboratório de Cenários local.',
+        });
+      }
+
+      if (!enforceTrackMemoryPolicy(req, res, payload.trackMemory, payload.numSimulations)) {
+        return;
+      }
+
+      let acquired: Awaited<ReturnType<ConcurrencyGuardLike['tryAcquire']>>;
+      try {
+        acquired = await concurrencyGuard.tryAcquire(uid);
+      } catch (error) {
+        if (error instanceof ConcurrencyStorageError) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        return res.status(503).json({
+          error: 'CONCURRENCY_STORAGE_UNAVAILABLE',
+          message: 'Controle compartilhado de concorrência indisponível.',
+        });
+      }
+      if (!acquired.ok) {
+        return res.status(429).json({
+          error: 'RATE_LIMIT_EXCEEDED',
+          message:
+            acquired.reason === 'user'
+              ? 'Você já possui uma simulação em andamento. Aguarde a conclusão antes de iniciar outra.'
+              : `Limite global de concorrência atingido (${MAX_GLOBAL_CONCURRENT_SIMULATIONS} execuções simultâneas). Tente novamente em instantes.`,
+        });
+      }
+      const lease: ConcurrencyLeaseHandle | undefined =
+        'lease' in acquired ? acquired.lease : undefined;
+      const abortScope = createRequestAbortScope(res, lease?.signal);
+
+      try {
+        const modality = await validateSimulationModalityCoherence(
+          payload.lotteryCode,
+          repository,
+          payload.referenceDate
+        );
+        const betValidationErr = validateSimulationBetsAgainstModality(modality, {
+          configurations: payload.configurations,
+        });
+        if (betValidationErr) {
+          return res.status(400).json({
+            error: betValidationErr.code,
+            message: betValidationErr.message,
+          });
+        }
+
+        lease?.assertHealthy();
+        const result = await runLocalScenarioComparison({
+          modality,
+          input: payload,
+          tariffRecords: modality.tariffRecords,
+          signal: abortScope.signal,
+        });
+        lease?.assertHealthy();
+        const persistenceInfo = await recordReceiptSafely({
+          routeLabel: '/api/scenarios/local/compare',
+          userId: req.dbUser?.id,
+          receiptStore,
+          buildReceipt: () => {
+            const { seedText: _seedText, modalityContext: _modalityContext, ...enginePayload } =
+              result;
+            return buildScenarioLabReceipt({
+              userId: req.dbUser!.id,
+              uid,
+              modality,
+              input: payload,
+              response: enginePayload,
+            });
+          },
+        });
+        return res.json({
+          ...result,
+          persistenceAvailable: persistenceInfo.persistenceAvailable,
+          receiptStatus: persistenceInfo.receiptStatus,
+          ...(persistenceInfo.receiptReason ? { receiptReason: persistenceInfo.receiptReason } : {}),
+          ...(persistenceInfo.receiptMessage
+            ? { receiptMessage: persistenceInfo.receiptMessage }
+            : {}),
+        });
+      } catch (error) {
+        if (res.writableEnded) return;
+        return handleSimulationError(error, res, '/api/scenarios/local/compare');
+      } finally {
+        abortScope.cleanup();
         await concurrencyGuard.release(uid, lease);
       }
     }

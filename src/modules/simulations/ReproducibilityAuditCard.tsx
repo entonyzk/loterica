@@ -180,7 +180,11 @@ export const ReproducibilityAuditCard: React.FC<ReproducibilityAuditCardProps> =
           </p>
         </div>
         <div>
-          <p className="text-neutral-500">Motor Matemático &amp; Python</p>
+          <p className="text-neutral-500">
+            {executionSource === 'nodejs_local_engine'
+              ? 'Motor Local Node.js & Runtime'
+              : 'Motor Matemático & Python'}
+          </p>
           <p className="mt-0.5 font-mono-tabular text-neutral-200">
             engine v{engineVersion}
             {scenarioLabVersion ? ` · lab v${scenarioLabVersion}` : ''} · {pythonImplementation}{' '}

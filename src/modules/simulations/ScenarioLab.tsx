@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, FlaskConical, Play, ShieldAlert } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, FlaskConical, Play, ShieldAlert, Square } from 'lucide-react';
 import { ConfigurationsEditor } from './ConfigurationsEditor';
 import { ReproducibilityAuditCard } from './ReproducibilityAuditCard';
 import { SaveSimulationPanel } from './SaveSimulationPanel';
@@ -12,6 +12,7 @@ import type {
   ScenarioCompareResponse,
   SimulationApiErrorInfo,
   SimulationConfigDraft,
+  SimulationEngineMode,
 } from './simulation-types';
 import {
   ADMIN_MAX_TRACK_MEMORY_SIMULATIONS,
@@ -33,6 +34,7 @@ import {
 
 interface ScenarioLabProps {
   bounds: ModalityBounds;
+  engineMode?: SimulationEngineMode;
   tariffVersions: CatalogTariffVersion[];
   idToken: string | null;
   isAdmin: boolean;
@@ -44,6 +46,7 @@ const SCENARIO_PRESETS = [1_000, 10_000, 50_000, 100_000, 250_000];
 
 export const ScenarioLab: React.FC<ScenarioLabProps> = ({
   bounds,
+  engineMode = 'local',
   tariffVersions,
   idToken,
   isAdmin,
@@ -67,6 +70,26 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<SimulationApiErrorInfo | null>(null);
   const [result, setResult] = useState<ScenarioCompareResponse | null>(null);
+  const [cancelledNotice, setCancelledNotice] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const engineLabel = engineMode === 'local' ? 'local Node.js' : 'Python FastAPI';
+  const endpoint =
+    engineMode === 'local' ? '/api/scenarios/local/compare' : '/api/scenarios/compare';
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  const handleCancel = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      setCancelledNotice(true);
+    }
+  };
 
   useEffect(() => {
     setDrafts(buildDefaultCompareDrafts(bounds));
@@ -188,8 +211,11 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
 
     setLoading(true);
     setPendingCount(parsedNumSimulations);
+    setCancelledNotice(false);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     try {
-      const response = await fetch('/api/scenarios/compare', {
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -197,6 +223,7 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify(payload),
+        signal: controller.signal,
       });
 
       const json = await response.json().catch(() => ({}));
@@ -207,15 +234,20 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
 
       setResult(json as ScenarioCompareResponse);
     } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || controller.signal.aborted) {
+        setCancelledNotice(true);
+        return;
+      }
       setApiError({
         status: 0,
         code: 'NETWORK_ERROR',
         message:
           err instanceof Error
-            ? `Falha de rede ao consultar /api/scenarios/compare (${err.message}).`
+            ? `Falha de rede ao consultar ${endpoint} (${err.message}).`
             : 'Falha de rede ao consultar o Laboratório de Cenários.',
       });
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
       setPendingCount(null);
     }
@@ -405,7 +437,10 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
                   onChange={(e) => setTrackMemory(e.target.checked)}
                   className="h-4 w-4 accent-[#D4AF37]"
                 />
-                <span>Rastrear memória Python (Admin, até 100.000 sim.)</span>
+                <span>
+                  Rastrear memória {engineMode === 'local' ? 'Node.js' : 'Python'} (Admin, até
+                  100.000 sim.)
+                </span>
               </label>
             )}
           </div>
@@ -437,22 +472,44 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
           </div>
         )}
 
+        {cancelledNotice && !loading && (
+          <div
+            role="status"
+            className="rounded-lg border border-amber-500/35 bg-amber-950/20 px-4 py-3 text-xs text-amber-200"
+          >
+            Execução do Laboratório de Cenários cancelada pelo usuário.
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/8 pt-4">
           <p className="text-xs text-neutral-400">
-            Cobertura combinatória exata, sobreposição e tarifas verificadas calculadas no servidor.
+            Cobertura combinatória exata, sobreposição e tarifas verificadas calculadas no servidor
+            ({engineLabel}).
           </p>
-          <button
-            type="submit"
-            disabled={loading}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-semibold text-[#0A0B0E] transition-colors hover:bg-[#E5C158] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-          >
-            <Play className="h-4 w-4" aria-hidden="true" />
-            <span>
-              {loading && pendingCount !== null
-                ? `Analisando cenários em ${formatIntPtBr(pendingCount)} simulações...`
-                : 'Executar Laboratório de Cenários'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {loading && (
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-2.5 text-sm font-medium text-red-200 hover:bg-red-950/50 cursor-pointer whitespace-nowrap"
+              >
+                <Square className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Cancelar</span>
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-sm font-semibold text-[#0A0B0E] transition-colors hover:bg-[#E5C158] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Play className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {loading && pendingCount !== null
+                  ? `Analisando cenários em ${formatIntPtBr(pendingCount)} simulações...`
+                  : 'Executar Laboratório de Cenários'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {loading && pendingCount !== null && (
@@ -461,7 +518,8 @@ export const ScenarioLab: React.FC<ScenarioLabProps> = ({
             className="rounded-lg border border-[#D4AF37]/30 bg-[#D4AF37]/8 px-4 py-3 text-xs text-[#E5C158]"
           >
             Processando cenário completo ({drafts.length} configurações ×{' '}
-            {formatIntPtBr(pendingCount)} simulações) com análise combinatória e tarifária...
+            {formatIntPtBr(pendingCount)} simulações) no motor {engineLabel} com análise
+            combinatória e tarifária...
           </div>
         )}
       </form>

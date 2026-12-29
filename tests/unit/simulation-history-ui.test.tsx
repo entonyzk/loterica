@@ -550,7 +550,7 @@ describe('Etapa 5.4 — Fase 4: Interface de Histórico de Simulações', () => 
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
         }
-        if (url === '/api/simulations/monte-carlo') {
+        if (url === '/api/simulations/monte-carlo' || url === '/api/simulations/local/monte-carlo') {
           if (simulateShouldFail) {
             return new Response(JSON.stringify({ error: 'MATH_ENGINE_UNAVAILABLE' }), {
               status: 503,
@@ -562,13 +562,13 @@ describe('Etapa 5.4 — Fase 4: Interface de Histórico de Simulações', () => 
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url === '/api/simulations/compare') {
+        if (url === '/api/simulations/compare' || url === '/api/simulations/local/compare') {
           return new Response(JSON.stringify(buildMockCompareEngineResponse('cmp-exec-902')), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url === '/api/scenarios/compare') {
+        if (url === '/api/scenarios/compare' || url === '/api/scenarios/local/compare') {
           return new Response(JSON.stringify(buildMockScenarioEngineResponse('scn-exec-903')), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -677,7 +677,7 @@ describe('Etapa 5.4 — Fase 4: Interface de Histórico de Simulações', () => 
         if (url === '/api/lotteries' || url.startsWith('/api/lotteries?')) {
           return new Response(JSON.stringify(lotteriesResponseBody()), { status: 200 });
         }
-        if (url === '/api/simulations/monte-carlo') {
+        if (url === '/api/simulations/monte-carlo' || url === '/api/simulations/local/monte-carlo') {
           return new Response(JSON.stringify(buildMockSimulateResponse('mc-dup-1')), { status: 200 });
         }
         if (url === '/api/simulations/history' && init?.method === 'POST') {

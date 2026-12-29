@@ -263,6 +263,7 @@ function buildUiPayload(tariffVerified = false): MegaViradaApiResponse {
       distinct_numbers_count: 30,
       unused_numbers_count: 30,
       duplicate_combinations_count: 0,
+      used_numbers: GAMES.flat().sort((a, b) => a - b),
       number_frequency: Array.from({ length: 60 }, (_, idx) => {
         const number = idx + 1;
         const count = counts.get(number) ?? 0;
@@ -341,7 +342,7 @@ function buildUiPayload(tariffVerified = false): MegaViradaApiResponse {
       methodological_limitations: ['Sorteios independentes.'],
       axiom_notice: 'P(E_t | H_{t-1}) = P(E_t)',
     },
-    execution_source: 'python_fastapi_engine',
+    execution_source: 'nodejs_local_bigint',
     persistenceStatus: {
       saved: false,
       reason: 'Persistência dedicada pendente.',
@@ -389,16 +390,17 @@ describe('Mega da Virada 2026 — UI & Navegação', () => {
     });
 
     expect(authState.authFetch).toHaveBeenCalledWith(
-      '/api/math/python/mega-virada',
+      '/api/math/local/mega-virada',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ seed: 20261231 }),
       })
     );
-    expect(screen.getByText(/1 em 10\.012\.772/)).toBeInTheDocument();
+    expect(screen.getByText(/Dezenas Utilizadas \(30 distintas/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/1 em 10\.012\.772/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/1 em 30\.904/)).toBeInTheDocument();
     expect(screen.getByText(/Tarifa oficial indisponível/i)).toBeInTheDocument();
-    expect(screen.getByText(/python_fastapi_engine/)).toBeInTheDocument();
+    expect(screen.getByText(/nodejs_local_bigint/)).toBeInTheDocument();
     expect(screen.getByText(/Persistência dedicada pendente/i)).toBeInTheDocument();
   });
 
@@ -419,14 +421,14 @@ describe('Mega da Virada 2026 — UI & Navegação', () => {
     expect(screen.getByText(/Portaria Oficial Caixa/)).toBeInTheDocument();
   });
 
-  it('exibe erro estruturado HTTP 503 sem gerar jogos localmente quando o motor Python está indisponível', async () => {
+  it('exibe erro estruturado HTTP 500 sem gerar jogos no navegador quando o backend local falha', async () => {
     authState.authFetch.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          error: 'MATH_ENGINE_UNAVAILABLE',
-          message: 'Motor matemático Python indisponível.',
+          error: 'LOCAL_MEGA_VIRADA_ERROR',
+          message: 'Erro interno ao executar o gerador matemático local.',
         }),
-        { status: 503, headers: { 'Content-Type': 'application/json' } }
+        { status: 500, headers: { 'Content-Type': 'application/json' } }
       )
     );
 
@@ -434,8 +436,8 @@ describe('Mega da Virada 2026 — UI & Navegação', () => {
     fireEvent.click(screen.getByRole('button', { name: /gerar 5 jogos/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent(/HTTP 503/);
-      expect(screen.getByRole('alert')).toHaveTextContent(/Nenhuma combinação foi gerada localmente/i);
+      expect(screen.getByRole('alert')).toHaveTextContent(/HTTP 500/);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Nenhuma combinação foi gerada no navegador/i);
     });
     expect(screen.queryByText('Jogo 01')).not.toBeInTheDocument();
   });

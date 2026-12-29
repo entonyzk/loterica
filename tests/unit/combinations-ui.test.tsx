@@ -218,8 +218,11 @@ function installCombinationsFetchMock(options?: {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
 
-      if (url.includes('/api/math/python/combinations/')) {
-        if (pythonUnavailable) {
+      if (
+        url.includes('/api/math/python/combinations/') ||
+        url.includes('/api/math/local/combinations/')
+      ) {
+        if (pythonUnavailable && url.includes('/api/math/python/combinations/')) {
           return new Response(
             JSON.stringify({
               error: 'MATH_ENGINE_UNAVAILABLE',
@@ -544,6 +547,8 @@ describe('Unitários UI — Etapa 3: Laboratório de Combinações', () => {
 
     const nav = screen.getByRole('navigation', { name: 'Menu principal' });
     fireEvent.click(within(nav).getByRole('button', { name: 'Laboratório de Combinações' }));
+    const pythonToggle = await screen.findByRole('button', { name: 'Python FastAPI' });
+    fireEvent.click(pythonToggle);
     const calcBtn = await screen.findByRole('button', { name: /Calcular Espaço & Orçamento/i });
     fireEvent.click(calcBtn);
 

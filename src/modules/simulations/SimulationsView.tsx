@@ -9,6 +9,7 @@ import type {
   CatalogLotteryDetail,
   CatalogLotteryItem,
   CatalogTariffVersion,
+  SimulationEngineMode,
   SimulationSubModuleId,
 } from './simulation-types';
 import { extractModalityBounds, isLotterySupportedForSimulation } from './simulation-utils';
@@ -21,6 +22,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
   const { firebaseUser, profile, idToken, loading: authLoading, signInWithGoogle } = useAuth();
 
   const [activeTab, setActiveTab] = useState<SimulationSubModuleId>('simulator');
+  const [engineMode, setEngineMode] = useState<SimulationEngineMode>('local');
   const [lotteries, setLotteries] = useState<CatalogLotteryItem[]>([]);
   const [selectedLotteryId, setSelectedLotteryId] = useState<number | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<CatalogLotteryDetail | null>(null);
@@ -142,32 +144,98 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
             </p>
           </div>
 
-          {/* Seletor de Modalidade (fonte única PostgreSQL) */}
-          <div className="min-w-[240px] space-y-1.5">
-            <label
-              htmlFor="simulation-modality-select"
-              className="block text-xs font-medium text-neutral-300"
-            >
-              Modalidade Ativa (Catálogo PostgreSQL)
-            </label>
-            <select
-              id="simulation-modality-select"
-              disabled={catalogLoading || lotteries.length === 0}
-              value={selectedLotteryId !== null ? String(selectedLotteryId) : ''}
-              onChange={(e) => setSelectedLotteryId(Number(e.target.value))}
-              className="w-full min-h-[44px] rounded-lg border border-white/12 bg-[#0A0B0E] px-3 py-2 text-sm text-[#F1F2F4] focus:border-[#D4AF37] focus:outline-none"
-            >
-              {lotteries.length === 0 && <option value="">Carregando modalidades...</option>}
-              {lotteries.map((item) => {
-                const supported = isLotterySupportedForSimulation(item);
-                return (
-                  <option key={item.id} value={item.id} disabled={!supported}>
-                    {item.name}
-                    {supported ? '' : ' — Aguardando configuração oficial'}
-                  </option>
-                );
-              })}
-            </select>
+          {/* Controles: Motor + Modalidade */}
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-neutral-300">
+                Motor de Simulação
+              </span>
+              <div
+                role="group"
+                aria-label="Motor de simulação"
+                className="inline-flex min-h-[44px] items-center rounded-lg border border-white/12 bg-[#0A0B0E] p-1 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={engineMode === 'local'}
+                  onClick={() => setEngineMode('local')}
+                  className={`rounded-md px-3 py-2 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    engineMode === 'local'
+                      ? 'bg-[#D4AF37] text-[#0A0B0E]'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  Local Node.js
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={engineMode === 'python'}
+                  onClick={() => setEngineMode('python')}
+                  className={`rounded-md px-3 py-2 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    engineMode === 'python'
+                      ? 'bg-[#7C3AED] text-white'
+                      : 'text-neutral-300 hover:text-white'
+                  }`}
+                >
+                  Python FastAPI
+                </button>
+              </div>
+            </div>
+
+            <div className="min-w-[240px] space-y-1.5">
+              <label
+                htmlFor="simulation-modality-select"
+                className="block text-xs font-medium text-neutral-300"
+              >
+                Modalidade Ativa (Catálogo PostgreSQL)
+              </label>
+              <select
+                id="simulation-modality-select"
+                disabled={catalogLoading || lotteries.length === 0}
+                value={selectedLotteryId !== null ? String(selectedLotteryId) : ''}
+                onChange={(e) => setSelectedLotteryId(Number(e.target.value))}
+                className="w-full min-h-[44px] rounded-lg border border-white/12 bg-[#0A0B0E] px-3 py-2 text-sm text-[#F1F2F4] focus:border-[#D4AF37] focus:outline-none"
+              >
+                {lotteries.length === 0 && <option value="">Carregando modalidades...</option>}
+                {lotteries.map((item) => {
+                  const supported = isLotterySupportedForSimulation(item);
+                  return (
+                    <option key={item.id} value={item.id} disabled={!supported}>
+                      {item.name}
+                      {supported ? '' : ' — Aguardando configuração oficial'}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Distinção Metodológica Obrigatória */}
+        <div
+          aria-label="Distinção metodológica entre probabilidade exata, frequência histórica e simulação"
+          className="grid grid-cols-1 gap-3 border-t border-white/8 pt-4 md:grid-cols-3 text-xs"
+        >
+          <div className="rounded-lg border border-white/8 bg-[#0D0F14] p-3 space-y-1">
+            <p className="font-semibold text-[#E5C158]">Probabilidade matemática exata</p>
+            <p className="leading-relaxed text-neutral-400">
+              Valor teórico deduzido por combinatória hipergeométrica (exato e imutável sob sorteios
+              justos).
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/8 bg-[#0D0F14] p-3 space-y-1">
+            <p className="font-semibold text-neutral-200">Frequência histórica observada</p>
+            <p className="leading-relaxed text-neutral-400">
+              Contagem descritiva de concursos oficiais passados; não altera nem prevê sorteios
+              futuros.
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/8 bg-[#0D0F14] p-3 space-y-1">
+            <p className="font-semibold text-violet-300">Resultado experimental de simulação</p>
+            <p className="leading-relaxed text-neutral-400">
+              Amostragem Monte Carlo sujeita a variância aleatória; não é previsão nem garantia de
+              prêmio.
+            </p>
           </div>
         </div>
 
@@ -221,7 +289,8 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
                 Autenticação obrigatória para executar simulações
               </h2>
               <p className="text-xs leading-relaxed text-neutral-300">
-                As simulações são processadas no motor matemático Python protegido por sessão
+                As simulações são processadas no servidor (motor{' '}
+                {engineMode === 'local' ? 'local Node.js' : 'Python FastAPI'}) protegido por sessão
                 autenticada e controle de concorrência.{' '}
                 {authGateNotice
                   ? 'Faça login abaixo para liberar a execução.'
@@ -296,6 +365,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
           {activeTab === 'simulator' && (
             <MonteCarloSimulator
               bounds={bounds}
+              engineMode={engineMode}
               idToken={idToken}
               isAdmin={isAdmin}
               onRequireAuth={handleRequireAuth}
@@ -305,6 +375,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
           {activeTab === 'comparator' && (
             <MonteCarloComparator
               bounds={bounds}
+              engineMode={engineMode}
               idToken={idToken}
               isAdmin={isAdmin}
               onRequireAuth={handleRequireAuth}
@@ -314,6 +385,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
           {activeTab === 'scenario-lab' && (
             <ScenarioLab
               bounds={bounds}
+              engineMode={engineMode}
               tariffVersions={tariffVersions}
               idToken={idToken}
               isAdmin={isAdmin}

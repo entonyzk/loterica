@@ -36,6 +36,24 @@ import {
   requestPythonMegaViradaGenerate,
 } from './combinations-client.ts';
 import {
+  LocalMegaViradaValidationError,
+  generateLocalMegaViradaBundle,
+} from './local-mega-virada.ts';
+import {
+  ExactCalculationLimitError,
+  LocalExactProbabilityValidationError,
+  MAX_SUBMITTED_BETS,
+  MEGA_SENA_UNIVERSE_SIZE,
+  computeExactMultiBetProbabilities,
+} from './local-exact-probabilities.ts';
+import {
+  LocalCombinationsValidationError,
+  analyzeConstrainedUniverseLocal,
+  analyzeSubsetCoverageLocal,
+  compareStrategiesLocal,
+  generateControlledBetsLocal,
+} from './local-combinations.ts';
+import {
   type ModalityRuleRepository,
   ModalityValidationError,
   postgresModalityRuleRepository,
@@ -150,6 +168,15 @@ const megaViradaRequestSchema = z
   .object({
     seed: z.number().int().min(0).max(2_147_483_647).optional(),
     referenceDate: z.string().trim().min(4).max(64).optional(),
+  })
+  .strict();
+
+const exactProbabilitiesRequestSchema = z
+  .object({
+    bets: z
+      .array(z.array(z.number().int().min(1).max(MEGA_SENA_UNIVERSE_SIZE)).min(1).max(20))
+      .min(1)
+      .max(MAX_SUBMITTED_BETS),
   })
   .strict();
 
@@ -1106,6 +1133,393 @@ export function createMathRouter(
         });
       }
     })
+  );
+
+  /**
+   * Mega da Virada 2026 — Gerador Matemático Local em Node.js (BigInt exato).
+   * Não depende de `MATH_ENGINE_URL` nem de `MATH_ENGINE_INTERNAL_TOKEN`.
+   * Protegido por autenticação obrigatória e validação estrita de semente.
+   */
+  router.post(
+    '/local/mega-virada',
+    requireAuth,
+    validateBody(megaViradaRequestSchema),
+    async (req: AuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof megaViradaRequestSchema>;
+        let referenceDate = new Date();
+        if (payload.referenceDate) {
+          const parsedDate = new Date(payload.referenceDate);
+          if (Number.isNaN(parsedDate.getTime())) {
+            return res.status(400).json({
+              error: 'INVALID_REFERENCE_DATE',
+              message: 'Data de referência inválida. Utilize formato ISO-8601.',
+            });
+          }
+          referenceDate = parsedDate;
+        }
+
+        let simpleBetPriceCents: number | null = null;
+        let priceUpdatedAt: string | null = null;
+        let priceSource: string | null = null;
+        let tariffLookupStatus: 'verified' | 'unavailable' | 'catalog_unavailable' = 'unavailable';
+
+        try {
+          const lottery = await repository.findLotteryByCode('mega-sena');
+          if (lottery && repository.findTariffVersionsByLotteryId) {
+            const tariffVersions = await repository.findTariffVersionsByLotteryId(lottery.id);
+            const activeTariff =
+              tariffVersions.length > 0
+                ? selectActiveTariffVersion(tariffVersions, referenceDate)
+                : null;
+            if (
+              activeTariff &&
+              activeTariff.isVerified &&
+              activeTariff.simpleBetPriceCents !== null
+            ) {
+              simpleBetPriceCents = activeTariff.simpleBetPriceCents;
+              priceUpdatedAt = activeTariff.validFrom.toISOString();
+              priceSource = activeTariff.officialSource;
+              tariffLookupStatus = 'verified';
+            }
+          }
+        } catch {
+          tariffLookupStatus = 'catalog_unavailable';
+        }
+
+        const result = generateLocalMegaViradaBundle({
+          seed: payload.seed,
+          simpleBetPriceCents,
+          priceUpdatedAt,
+          priceSource,
+        });
+
+        return res.json({
+          ...result,
+          tariffLookupStatus,
+          persistenceStatus: {
+            saved: false,
+            reason:
+              'A persistência dedicada de pacotes da Mega da Virada ainda é uma pendência separada do contrato de simulações. Copie os jogos gerados caso deseje guardá-los.',
+          },
+        });
+      } catch (error) {
+        if (error instanceof LocalMegaViradaValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        console.error('Unexpected error executing local Mega da Virada generator:', error);
+        return res.status(500).json({
+          error: 'LOCAL_MEGA_VIRADA_ERROR',
+          message: 'Erro interno ao executar o gerador matemático local da Mega da Virada.',
+        });
+      }
+    }
+  );
+
+  /**
+   * Etapa 5.8 — Motor local de probabilidades exatas (BigInt) para múltiplas apostas da Mega-Sena.
+   * Não depende de `MATH_ENGINE_URL` nem de `MATH_ENGINE_INTERNAL_TOKEN`.
+   * Aceita apostas idênticas (deduplicadas na união exata), disjuntas e parcialmente sobrepostas.
+   */
+  router.post(
+    '/local/exact-probabilities',
+    requireAuth,
+    validateBody(exactProbabilitiesRequestSchema),
+    async (req: AuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof exactProbabilitiesRequestSchema>;
+        const result = computeExactMultiBetProbabilities({
+          bets: payload.bets,
+        });
+        return res.json(result);
+      } catch (error) {
+        if (
+          error instanceof ExactCalculationLimitError ||
+          error instanceof LocalExactProbabilityValidationError
+        ) {
+          return res.status(error.statusCode).json({
+            error: error.code,
+            message: error.message,
+          });
+        }
+        console.error('Unexpected error executing local exact probabilities engine:', error);
+        return res.status(500).json({
+          error: 'LOCAL_EXACT_PROBABILITIES_ERROR',
+          message: 'Erro interno ao calcular probabilidades exatas localmente.',
+        });
+      }
+    }
+  );
+
+  /**
+   * Etapa 5.9 — Laboratório de Combinações local (Node.js BigInt): análise de espaço restrito
+   * e conjunto de apostas. Não depende de `MATH_ENGINE_URL`.
+   */
+  router.post(
+    '/local/combinations/analyze',
+    requireAuth,
+    validateBody(combinationsAnalyzeRequestSchema),
+    async (req: AuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof combinationsAnalyzeRequestSchema>;
+        if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
+          return res.status(400).json({
+            error: 'GENERIC_CODE_NOT_ALLOWED',
+            message:
+              'O Laboratório de Combinações opera exclusivamente com modalidades oficiais verificadas.',
+          });
+        }
+        const validated = await resolveAndValidateTheoreticalInput(
+          { ...payload, mode: 'modality' },
+          repository
+        );
+        if (validated.modalityContext.mode !== 'modality') {
+          return res.status(400).json({
+            error: 'MODALITY_REQUIRED',
+            message: 'Requer modalidade oficialmente verificada.',
+          });
+        }
+        const ctx = validated.modalityContext;
+        const result = analyzeConstrainedUniverseLocal({
+          lotteryCode: ctx.lotteryCode,
+          universeSize: ctx.universeSize,
+          drawnCount: ctx.drawnCount,
+          chosenCount: ctx.chosenCount,
+          fixedNumbers: payload.fixedNumbers,
+          excludedNumbers: payload.excludedNumbers,
+          variableNumbers: payload.variableNumbers,
+          desiredGamesCount: payload.desiredGamesCount,
+          maxBudgetCents: payload.maxBudgetCents ?? null,
+          simpleBetPriceCents: ctx.simpleBetPriceCents,
+          priceUpdatedAt: ctx.priceUpdatedAt,
+          priceSource: ctx.priceSource,
+          bets: payload.bets,
+        });
+        return res.json({
+          ...result,
+          modalityContext: ctx,
+        });
+      } catch (error) {
+        if (error instanceof LocalCombinationsValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        console.error('Unexpected error executing local /combinations/analyze:', error);
+        return res.status(500).json({
+          error: 'LOCAL_COMBINATIONS_ERROR',
+          message: 'Erro interno ao analisar combinações localmente.',
+        });
+      }
+    }
+  );
+
+  /**
+   * Etapa 5.9 — Cobertura exata de t-subconjuntos local (Node.js BigInt).
+   */
+  router.post(
+    '/local/combinations/coverage',
+    requireAuth,
+    validateBody(combinationsCoverageRequestSchema),
+    async (req: AuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof combinationsCoverageRequestSchema>;
+        if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
+          return res.status(400).json({
+            error: 'GENERIC_CODE_NOT_ALLOWED',
+            message:
+              'O estudo de cobertura opera exclusivamente com modalidades oficiais verificadas.',
+          });
+        }
+        const validated = await resolveAndValidateTheoreticalInput(
+          { ...payload, mode: 'modality' },
+          repository
+        );
+        if (validated.modalityContext.mode !== 'modality') {
+          return res.status(400).json({
+            error: 'MODALITY_REQUIRED',
+            message: 'Requer modalidade oficialmente verificada.',
+          });
+        }
+        const ctx = validated.modalityContext;
+        const result = analyzeSubsetCoverageLocal({
+          lotteryCode: ctx.lotteryCode,
+          universeSize: ctx.universeSize,
+          drawnCount: ctx.drawnCount,
+          chosenCount: ctx.chosenCount,
+          bets: payload.bets,
+          targetSubsetSize: payload.targetSubsetSize,
+          poolNumbers: payload.poolNumbers,
+          fixedNumbers: payload.fixedNumbers,
+          excludedNumbers: payload.excludedNumbers,
+        });
+        return res.json({
+          ...result,
+          modalityContext: ctx,
+        });
+      } catch (error) {
+        if (error instanceof LocalCombinationsValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        console.error('Unexpected error executing local /combinations/coverage:', error);
+        return res.status(500).json({
+          error: 'LOCAL_COMBINATIONS_ERROR',
+          message: 'Erro interno ao analisar cobertura de combinações localmente.',
+        });
+      }
+    }
+  );
+
+  /**
+   * Etapa 5.9 — Geração controlada de combinações local (Node.js BigInt).
+   */
+  router.post(
+    '/local/combinations/generate',
+    requireAuth,
+    validateBody(combinationsGenerateRequestSchema),
+    async (req: AuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof combinationsGenerateRequestSchema>;
+        if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
+          return res.status(400).json({
+            error: 'GENERIC_CODE_NOT_ALLOWED',
+            message:
+              'O gerador controlado opera exclusivamente com modalidades oficiais verificadas.',
+          });
+        }
+        const validated = await resolveAndValidateTheoreticalInput(
+          { ...payload, mode: 'modality' },
+          repository
+        );
+        if (validated.modalityContext.mode !== 'modality') {
+          return res.status(400).json({
+            error: 'MODALITY_REQUIRED',
+            message: 'Requer modalidade oficialmente verificada.',
+          });
+        }
+        const ctx = validated.modalityContext;
+        const result = generateControlledBetsLocal({
+          lotteryCode: ctx.lotteryCode,
+          universeSize: ctx.universeSize,
+          drawnCount: ctx.drawnCount,
+          chosenCount: ctx.chosenCount,
+          fixedNumbers: payload.fixedNumbers,
+          excludedNumbers: payload.excludedNumbers,
+          variableNumbers: payload.variableNumbers,
+          desiredGamesCount: payload.desiredGamesCount,
+          method: payload.method,
+          coverageTargetT: payload.coverageTargetT,
+          seed: payload.seed,
+          maxBudgetCents: payload.maxBudgetCents ?? null,
+          simpleBetPriceCents: ctx.simpleBetPriceCents,
+          priceUpdatedAt: ctx.priceUpdatedAt,
+          priceSource: ctx.priceSource,
+          minEven: payload.minEven,
+          maxEven: payload.maxEven,
+          minSum: payload.minSum,
+          maxSum: payload.maxSum,
+          maxConsecutive: payload.maxConsecutive,
+        });
+        return res.json({
+          ...result,
+          modalityContext: ctx,
+        });
+      } catch (error) {
+        if (error instanceof LocalCombinationsValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        console.error('Unexpected error executing local /combinations/generate:', error);
+        return res.status(500).json({
+          error: 'LOCAL_COMBINATIONS_ERROR',
+          message: 'Erro interno ao gerar combinações localmente.',
+        });
+      }
+    }
+  );
+
+  /**
+   * Etapa 5.9 — Comparador simultâneo de até 5 estratégias local (Node.js BigInt).
+   */
+  router.post(
+    '/local/combinations/compare',
+    requireAuth,
+    validateBody(combinationsCompareRequestSchema),
+    async (req: AuthRequest, res) => {
+      try {
+        const payload = req.body as z.infer<typeof combinationsCompareRequestSchema>;
+        if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
+          return res.status(400).json({
+            error: 'GENERIC_CODE_NOT_ALLOWED',
+            message:
+              'O comparador de estratégias opera exclusivamente com modalidades oficiais verificadas.',
+          });
+        }
+        const validated = await resolveAndValidateTheoreticalInput(
+          {
+            ...payload,
+            chosenCount: payload.strategies[0].chosenCount,
+            mode: 'modality',
+          },
+          repository
+        );
+        if (validated.modalityContext.mode !== 'modality') {
+          return res.status(400).json({
+            error: 'MODALITY_REQUIRED',
+            message: 'Requer modalidade oficialmente verificada.',
+          });
+        }
+        const ctx = validated.modalityContext;
+        for (const strategy of payload.strategies) {
+          if (
+            strategy.chosenCount < ctx.minNumbersToChoose ||
+            strategy.chosenCount > ctx.maxNumbersToChoose
+          ) {
+            return res.status(400).json({
+              error: 'MODALITY_CHOSEN_OUT_OF_RANGE',
+              message: `Estratégia "${strategy.name}": quantidade de dezenas (${strategy.chosenCount}) fora dos limites oficiais [${ctx.minNumbersToChoose}..${ctx.maxNumbersToChoose}].`,
+            });
+          }
+        }
+        const result = compareStrategiesLocal({
+          lotteryCode: ctx.lotteryCode,
+          universeSize: ctx.universeSize,
+          drawnCount: ctx.drawnCount,
+          minNumbersToChoose: ctx.minNumbersToChoose,
+          maxNumbersToChoose: ctx.maxNumbersToChoose,
+          prizeTiers: ctx.prizeTiers,
+          simpleBetPriceCents: ctx.simpleBetPriceCents,
+          priceUpdatedAt: ctx.priceUpdatedAt,
+          priceSource: ctx.priceSource,
+          strategies: payload.strategies,
+        });
+        return res.json({
+          ...result,
+          modalityContext: ctx,
+        });
+      } catch (error) {
+        if (error instanceof LocalCombinationsValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        if (error instanceof ModalityValidationError) {
+          return res.status(error.statusCode).json({ error: error.code, message: error.message });
+        }
+        console.error('Unexpected error executing local /combinations/compare:', error);
+        return res.status(500).json({
+          error: 'LOCAL_COMBINATIONS_ERROR',
+          message: 'Erro interno ao comparar estratégias localmente.',
+        });
+      }
+    }
   );
 
   return router;

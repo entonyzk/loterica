@@ -89,6 +89,7 @@ export interface MegaViradaApiResponse {
     distinct_numbers_count: number;
     unused_numbers_count: number;
     duplicate_combinations_count: number;
+    used_numbers?: number[];
     number_frequency: Array<{ number: number; count: number; pct_of_bets: number }>;
     overlap_matrix: {
       matrix: number[][];
@@ -152,7 +153,7 @@ export interface MegaViradaApiResponse {
     methodological_limitations: string[];
     axiom_notice: string;
   };
-  execution_source: 'python_fastapi_engine';
+  execution_source: 'nodejs_local_bigint' | 'python_fastapi_engine';
   tariffLookupStatus?: 'verified' | 'unavailable' | 'catalog_unavailable';
   persistenceStatus?: {
     saved: boolean;
@@ -204,6 +205,14 @@ export const MegaViradaView: React.FC = () => {
     return Math.max(1, ...result.audit.number_frequency.map((item) => item.count));
   }, [result]);
 
+  const usedNumbersSorted = useMemo(() => {
+    if (!result) return [];
+    if (Array.isArray(result.audit.used_numbers) && result.audit.used_numbers.length > 0) {
+      return [...result.audit.used_numbers].sort((a, b) => a - b);
+    }
+    return Array.from(new Set(result.games.flat())).sort((a, b) => a - b);
+  }, [result]);
+
   async function requestGeneration(useCustomSeed: boolean) {
     setErrorMessage(null);
     setCopied(false);
@@ -230,7 +239,7 @@ export const MegaViradaView: React.FC = () => {
         bodyPayload.seed = seed;
       }
 
-      const response = await authFetch('/api/math/python/mega-virada', {
+      const response = await authFetch('/api/math/local/mega-virada', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
@@ -239,7 +248,7 @@ export const MegaViradaView: React.FC = () => {
       if (!response.ok) {
         const parsedError = await parseApiErrorResponse(
           response,
-          'Não foi possível gerar os jogos no motor matemático Python.'
+          'Não foi possível gerar os jogos no motor matemático local.'
         );
         setErrorMessage(formatApiErrorMessage(parsedError));
         return;
@@ -249,7 +258,7 @@ export const MegaViradaView: React.FC = () => {
       setResult(data);
     } catch {
       setErrorMessage(
-        'Falha de rede ao comunicar com o servidor. Nenhum jogo foi gerado localmente.'
+        'Falha de rede ao comunicar com o servidor. Nenhum jogo foi gerado no navegador.'
       );
     } finally {
       setLoading(false);
@@ -261,8 +270,8 @@ export const MegaViradaView: React.FC = () => {
     const lines = [
       'LOTUS AI — Mega da Virada 2026 (5 apostas de 6 dezenas)',
       ...result.games.map((game, idx) => `Jogo ${padTwo(idx + 1)}: ${game.map(padTwo).join(' - ')}`),
-      `Semente: ${result.audit.seed} | Motor Python v${result.audit.engine_version}`,
-      'Aviso: sorteios independentes — não há garantia nem previsão de resultado.',
+      `Semente: ${result.audit.seed} | Motor Local Node.js v${result.audit.engine_version}`,
+      'Aviso: sorteios independentes — os jogos não aumentam a probabilidade individual de qualquer dezena ser sorteada.',
     ];
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -285,8 +294,9 @@ export const MegaViradaView: React.FC = () => {
           Mega da Virada — Gerador Matemático
         </h1>
         <p className="mx-auto mt-2 max-w-xl text-sm text-neutral-400">
-          Faça login com sua conta para acionar o motor matemático Python/FastAPI, gerar 5 apostas
-          de 6 dezenas (01–60) e auditar as probabilidades exatas da união dos bilhetes.
+          Faça login com sua conta para acionar o motor matemático local em Node.js, gerar 5 apostas
+          de 6 dezenas distintas entre si (01–60) e auditar as probabilidades exatas da união dos
+          bilhetes.
         </p>
         <button
           type="button"
@@ -319,9 +329,10 @@ export const MegaViradaView: React.FC = () => {
               Mega da Virada — Gerador Matemático
             </h1>
             <p className="max-w-2xl text-sm text-neutral-400">
-              Gera cinco apostas distintas de seis dezenas via busca combinatória no motor Python
-              com cálculo exato das probabilidades de união (Sena, Quina e Quadra) e auditoria
-              verificável. Resultados históricos não preveem sorteios futuros.
+              Gera cinco apostas distintas de seis dezenas (30 dezenas diferentes entre si) via
+              amostragem uniforme no motor local Node.js (BigInt exato), com cálculo exato das
+              probabilidades de união (Sena, Quina e Quadra) e auditoria verificável. Resultados
+              históricos não preveem sorteios futuros.
             </p>
           </div>
 
@@ -367,9 +378,10 @@ export const MegaViradaView: React.FC = () => {
             <strong className="font-medium text-neutral-200">Axioma de independência:</strong>{' '}
             sorteios são independentes e equiprováveis{' '}
             <span className="font-mono text-neutral-300">P(E_t | H_&#123;t-1&#125;) = P(E_t)</span>.
-            Resultados anteriores, paridade, soma ou faixas não conferem vantagem preditiva — a
-            busca combinatória atua apenas para reduzir sobreposição e ampliar cobertura de pares e
-            ternos entre as 5 apostas.
+            Os 5 jogos distribuem 30 dezenas distintas para eliminar sobreposição e cobrir mais
+            pares e trincas, mas <strong className="font-medium text-neutral-200">não</strong>{' '}
+            aumentam a probabilidade individual de qualquer dezena ser sorteada — a chance da Sena
+            para 5 apostas simples distintas é sempre 5 em 50.063.860 (1 em 10.012.772).
           </p>
         </div>
       </section>
@@ -385,7 +397,7 @@ export const MegaViradaView: React.FC = () => {
             <p className="font-medium text-red-100">Falha na execução do motor matemático</p>
             <p className="text-xs text-red-200/90">{errorMessage}</p>
             <p className="text-xs text-red-300/80">
-              Nenhuma combinação foi gerada localmente como substituto.
+              Nenhuma combinação foi gerada no navegador como substituto.
             </p>
           </div>
         </div>
@@ -400,8 +412,8 @@ export const MegaViradaView: React.FC = () => {
           </h2>
           <p className="mx-auto mt-1.5 max-w-lg text-sm text-neutral-400">
             Clique em <strong className="text-neutral-200">Gerar 5 Jogos</strong> para executar a
-            seleção combinatória no motor Python e inspecionar probabilidades exatas, cobertura de
-            pares/ternos, matriz de sobreposição e distribuição das dezenas.
+            amostragem uniforme disjunta no motor local Node.js e inspecionar probabilidades exatas,
+            cobertura de pares/trincas, matriz de sobreposição e distribuição das dezenas.
           </p>
         </section>
       )}
@@ -412,8 +424,8 @@ export const MegaViradaView: React.FC = () => {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-xs text-neutral-400 tabular-nums">
               Semente: <strong className="text-[#E5C158]">{result.audit.seed}</strong>
-              {result.audit.seed_auto_generated ? ' (automática)' : ' (informada)'} · Motor Python{' '}
-              <strong className="text-neutral-200">v{result.audit.engine_version}</strong> ·{' '}
+              {result.audit.seed_auto_generated ? ' (automática)' : ' (informada)'} · Motor Local
+              Node.js <strong className="text-neutral-200">v{result.audit.engine_version}</strong> ·{' '}
               {formatUtcTimestamp(result.audit.generated_at_utc)}
             </div>
             <div className="flex items-center gap-2">
@@ -513,7 +525,7 @@ export const MegaViradaView: React.FC = () => {
             </div>
 
             <div className="rounded-xl border border-white/8 bg-[#12141A] p-4">
-              <p className="text-xs font-medium text-neutral-400">Cobertura de ternos (t=3)</p>
+              <p className="text-xs font-medium text-neutral-400">Cobertura de trincas (t=3)</p>
               <p className="mt-1.5 font-display text-2xl font-bold text-[#F1F2F4] tabular-nums">
                 {formatIntPtBr(result.audit.coverage.triples.covered_count)}{' '}
                 <span className="text-sm font-normal text-neutral-500">
@@ -554,6 +566,31 @@ export const MegaViradaView: React.FC = () => {
                   </p>
                 </>
               )}
+            </div>
+          </section>
+
+          {/* Dezenas utilizadas (visão consolidada) */}
+          <section
+            aria-label="Dezenas utilizadas"
+            className="rounded-xl border border-white/8 bg-[#12141A] p-5"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="font-display text-sm font-semibold text-[#F1F2F4]">
+                Dezenas Utilizadas ({usedNumbersSorted.length} distintas em 01–60)
+              </h2>
+              <span className="text-xs text-neutral-500">
+                Nenhuma dezena é repetida entre os 5 jogos
+              </span>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {usedNumbersSorted.map((num) => (
+                <span
+                  key={num}
+                  className="inline-flex h-7 w-8 items-center justify-center rounded-md border border-[#D4AF37]/25 bg-[#0A0B0E] font-mono text-xs font-semibold text-[#E5C158] tabular-nums"
+                >
+                  {padTwo(num)}
+                </span>
+              ))}
             </div>
           </section>
 

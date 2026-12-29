@@ -4,12 +4,16 @@ import { useAuth } from '../auth/AuthContext';
 import type { NavSectionId } from '../ui/OverviewDashboard';
 import {
   BandsDistributionChart,
+  DescriptiveTrendsChart,
   EndingsDistributionChart,
+  IntervalDistributionChart,
   NumberFrequencyChart,
   ParityDistributionChart,
+  TopPairsChart,
 } from './StatisticsCharts';
 import type {
   ComparePeriodsResponse,
+  DescriptiveTrendsSummary,
   FocusAssociationItem,
   StatisticsOverviewResponse,
 } from './types';
@@ -21,7 +25,14 @@ interface LotteryOption {
   status: string;
 }
 
-type StatsSubTab = 'frequencias' | 'intervalos' | 'distribuicoes' | 'coocorrencia' | 'comparador';
+type StatsSubTab =
+  | 'frequencias'
+  | 'intervalos'
+  | 'distribuicoes'
+  | 'coocorrencia'
+  | 'tendencias'
+  | 'comparador';
+type EngineMode = 'local' | 'python';
 type PeriodPreset =
   | 'all'
   | 'last_10'
@@ -55,10 +66,16 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
   const [sortBy, setSortBy] = useState<'number_asc' | 'freq_desc' | 'freq_asc'>('number_asc');
   const [saveToHistory, setSaveToHistory] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<StatsSubTab>('frequencias');
+  const [engineMode, setEngineMode] = useState<EngineMode>('local');
 
   const [data, setData] = useState<StatisticsOverviewResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorInfo, setErrorInfo] = useState<{ code: string; message: string } | null>(null);
+
+  // Tendências descritivas (carregamento sob demanda no modo Python)
+  const [localTrendsFallback, setLocalTrendsFallback] = useState<DescriptiveTrendsSummary | null>(null);
+  const [trendsLoading, setTrendsLoading] = useState<boolean>(false);
+  const [trendsError, setTrendsError] = useState<string | null>(null);
 
   // Coocorrência foco
   const [focusNumberInput, setFocusNumberInput] = useState<string>('');
@@ -96,6 +113,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
 
   const buildQueryString = useCallback(() => {
     const qs = new URLSearchParams();
+    qs.set('engine', engineMode);
     qs.set('periodPreset', periodPreset);
     if (periodPreset === 'custom_range') {
       if (startContest.trim()) qs.set('startContest', startContest.trim());
@@ -109,13 +127,15 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
       qs.set('saveToHistory', 'true');
     }
     return qs.toString();
-  }, [periodPreset, startContest, endContest, startDate, endDate, saveToHistory, idToken]);
+  }, [engineMode, periodPreset, startContest, endContest, startDate, endDate, saveToHistory, idToken]);
 
   const loadStatistics = useCallback(async () => {
     setLoading(true);
     setErrorInfo(null);
     setFocusAssociations(null);
     setFocusAppearances(null);
+    setLocalTrendsFallback(null);
+    setTrendsError(null);
     try {
       const headers: HeadersInit = {};
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
@@ -199,6 +219,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     setCompareError(null);
     try {
       const payload = {
+        engine: engineMode,
         periods: periodDrafts.map((p) => ({
           label: p.label.trim() || 'Período',
           periodPreset: p.periodPreset,
@@ -233,15 +254,66 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     }
   };
 
+  const handleLoadLocalTrends = async () => {
+    setTrendsLoading(true);
+    setTrendsError(null);
+    try {
+      const qs = new URLSearchParams(buildQueryString());
+      qs.set('engine', 'local');
+      const headers: HeadersInit = {};
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      const res = await fetch(
+        `/api/statistics/${encodeURIComponent(selectedLotteryCode)}/trends?${qs.toString()}`,
+        { headers }
+      );
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.message ?? 'Erro ao calcular tendências descritivas.');
+      }
+      setLocalTrendsFallback(json as DescriptiveTrendsSummary);
+    } catch (err) {
+      setTrendsError(
+        err instanceof Error ? err.message : 'Erro ao consultar tendências descritivas.'
+      );
+    } finally {
+      setTrendsLoading(false);
+    }
+  };
+
+  const activeTrends = data?.trends ?? localTrendsFallback;
+  const sourceOriginEntries = useMemo(() => {
+    const summary = data?.metadata?.source_summary ?? {};
+    const ignoredKeys = new Set([
+      'excludedCount',
+      'pendingValidationCount',
+      'divergentCount',
+      'rejectedCount',
+      'validCount',
+      'warningCount',
+      'rectifiedCount',
+      'eligibleCount',
+      'totalStoredCount',
+      'gapsCount',
+      'missingContestsCount',
+    ]);
+    return Object.entries(summary).filter(
+      ([k, v]) => !ignoredKeys.has(k) && typeof v === 'number' && v > 0
+    );
+  }, [data?.metadata?.source_summary]);
+
   const meta = data?.metadata;
 
   return (
     <div className="space-y-6">
       {/* Cabeçalho */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
-            <span className="font-medium text-[#E5C158]">Etapa 4 · Motor Estatístico Python</span>
+            <span className="font-medium text-[#E5C158]">
+              {engineMode === 'local'
+                ? 'Etapa 6.0 · Motor Estatístico Local Node.js'
+                : 'Etapa 4 · Motor Estatístico Python'}
+            </span>
             <span aria-hidden="true">·</span>
             <span>Estatística Descritiva Histórica</span>
             <span aria-hidden="true">·</span>
@@ -256,15 +328,46 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={loadStatistics}
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-white/12 bg-[#12141A] px-3.5 py-2 text-xs font-medium text-neutral-200 hover:border-[#D4AF37]/50 disabled:opacity-50 whitespace-nowrap cursor-pointer self-start sm:self-auto"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 text-[#E5C158] ${loading ? 'animate-spin' : ''}`} />
-          <span>Atualizar Análise</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+          <div
+            role="group"
+            aria-label="Motor estatístico"
+            className="inline-flex rounded-lg border border-white/12 bg-[#0A0B0E] p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => setEngineMode('local')}
+              className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                engineMode === 'local'
+                  ? 'bg-[#D4AF37] text-[#0A0B0E]'
+                  : 'text-neutral-300 hover:text-white'
+              }`}
+            >
+              Local Node.js
+            </button>
+            <button
+              type="button"
+              onClick={() => setEngineMode('python')}
+              className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                engineMode === 'python'
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-neutral-300 hover:text-white'
+              }`}
+            >
+              Python FastAPI
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={loadStatistics}
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-lg border border-white/12 bg-[#12141A] px-3.5 py-2 text-xs font-medium text-neutral-200 hover:border-[#D4AF37]/50 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-[#E5C158] ${loading ? 'animate-spin' : ''}`} />
+            <span>Atualizar Análise</span>
+          </button>
+        </div>
       </div>
 
       {/* Filtros de Modalidade e Recorte */}
@@ -411,14 +514,18 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                 {errorInfo.code === 'MODALITY_AWAITING_CONFIGURATION'
                   ? 'Modalidade Aguardando Regras Oficiais Verificadas'
                   : errorInfo.code.startsWith('MATH_ENGINE')
-                  ? `Motor Estatístico Python Indisponível (${errorInfo.code})`
+                  ? `${
+                      engineMode === 'local'
+                        ? 'Motor Estatístico Local Node.js'
+                        : 'Motor Estatístico Python'
+                    } Indisponível (${errorInfo.code})`
                   : `Erro ao Consultar Estatísticas (${errorInfo.code})`}
               </h2>
               <p className="text-sm text-neutral-300">{errorInfo.message}</p>
               <p className="text-xs text-neutral-400">
                 Por rigor matemático do LOTUS AI, nenhuma estatística descritiva ou teste
-                Qui-Quadrado é improvisado ou simulado localmente quando o serviço Python ou as
-                regras verificadas estão ausentes.
+                Qui-Quadrado é improvisado ou simulado no navegador quando o motor selecionado ou
+                as regras verificadas estão indisponíveis.
               </p>
             </div>
           </div>
@@ -542,7 +649,19 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
               </p>
               <p className="mt-1 text-xs text-neutral-400">
                 Lacunas: <span className="font-mono-tabular">{meta?.missing_contests_count ?? 0}</span> ·{' '}
-                {data.cacheHit ? 'Cache versionado' : 'Execução Python ao vivo'}
+                {data.cacheHit
+                  ? 'Cache versionado'
+                  : meta?.execution_source === 'nodejs_local_engine'
+                  ? 'Execução local Node.js'
+                  : 'Execução Python ao vivo'}
+              </p>
+              <p className="mt-1 text-[11px] text-neutral-400">
+                Atualizado:{' '}
+                <span className="font-mono-tabular">
+                  {meta?.last_updated_at
+                    ? new Date(meta.last_updated_at).toLocaleString('pt-BR')
+                    : 'não informado'}
+                </span>
               </p>
             </div>
 
@@ -564,10 +683,18 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
             </div>
           </section>
 
-          {/* Disclaimer Científico */}
-          <div className="rounded-xl border border-white/8 bg-[#0D0F14] px-4 py-3 text-xs text-neutral-300">
-            <span className="font-medium text-[#E5C158]">Nota Metodológica:</span>{' '}
-            {meta?.descriptive_disclaimer}
+          {/* Origem dos Dados & Disclaimer Científico */}
+          <div className="rounded-xl border border-white/8 bg-[#0D0F14] px-4 py-3 text-xs text-neutral-300 space-y-1">
+            <p>
+              <span className="font-medium text-[#E5C158]">Nota Metodológica:</span>{' '}
+              {meta?.descriptive_disclaimer}
+            </p>
+            {sourceOriginEntries.length > 0 && (
+              <p className="text-[11px] text-neutral-400">
+                Origem dos resultados:{' '}
+                {sourceOriginEntries.map(([name, count]) => `${name} (${count})`).join(' · ')}
+              </p>
+            )}
           </div>
 
           {/* Sub-abas Analíticas */}
@@ -578,6 +705,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                 { id: 'intervalos', label: 'Intervalos & Recência' },
                 { id: 'distribuicoes', label: 'Distribuições (Paridade, Soma e Faixas)' },
                 { id: 'coocorrencia', label: 'Coocorrência (Pares & Trincas)' },
+                { id: 'tendencias', label: 'Tendências Descritivas' },
                 { id: 'comparador', label: 'Comparador de Períodos' },
               ] as const
             ).map((tab) => {
@@ -729,6 +857,15 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                   {data.intervals.non_predictive_explanation}
                 </p>
               </div>
+
+              {data.intervals.interval_distribution.length > 0 && (
+                <div className="border-b border-white/8 pb-4">
+                  <p className="mb-2 text-xs font-medium text-neutral-400">
+                    Distribuição de intervalos entre ocorrências (concursos)
+                  </p>
+                  <IntervalDistributionChart items={data.intervals.interval_distribution} />
+                </div>
+              )}
 
               <div className="overflow-x-auto max-h-[420px]">
                 <table className="w-full text-left text-xs">
@@ -961,6 +1098,11 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                   <h2 className="font-display text-base font-semibold text-[#F1F2F4]">
                     Pares Mais Frequentes vs. Esperado Teórico
                   </h2>
+                  {data.cooccurrences.top_pairs.length > 0 && (
+                    <div className="border-b border-white/8 pb-4">
+                      <TopPairsChart items={data.cooccurrences.top_pairs} />
+                    </div>
+                  )}
                   <div className="overflow-x-auto max-h-[340px]">
                     <table className="w-full text-left text-xs">
                       <thead className="border-b border-white/8 text-neutral-400">
@@ -1037,7 +1179,176 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
             </div>
           )}
 
-          {/* Aba 5: Comparador de Períodos */}
+          {/* Aba 5: Tendências Descritivas */}
+          {activeTab === 'tendencias' && (
+            <section className="rounded-xl border border-white/8 bg-[#12141A] p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#F1F2F4]">
+                    Tendências Descritivas por Janelas Cronológicas
+                  </h2>
+                  <p className="mt-0.5 text-xs text-neutral-400">
+                    Resumo temporal estritamente descritivo da amostra selecionada (N ={' '}
+                    {meta?.analyzed_contests_count ?? 0} concursos). Sem valor preditivo.
+                  </p>
+                </div>
+                {!activeTrends && (
+                  <button
+                    type="button"
+                    onClick={handleLoadLocalTrends}
+                    disabled={trendsLoading}
+                    className="rounded-lg bg-[#D4AF37] px-4 py-1.5 text-xs font-semibold text-[#0A0B0E] hover:bg-[#E5C158] cursor-pointer disabled:opacity-50"
+                  >
+                    {trendsLoading ? 'Calculando...' : 'Calcular Tendências (Local Node.js)'}
+                  </button>
+                )}
+              </div>
+
+              {trendsError && <p className="text-xs text-red-300">{trendsError}</p>}
+
+              {!activeTrends ? (
+                <div className="rounded-lg border border-white/8 bg-[#0A0B0E] p-4 text-xs text-neutral-400">
+                  O modo Python FastAPI não expõe o endpoint legado de tendências descritivas.
+                  Clique em &quot;Calcular Tendências (Local Node.js)&quot; ou alterne o seletor
+                  para <span className="text-[#E5C158]">Local Node.js</span>.
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-lg border border-amber-500/25 bg-[#0A0B0E] p-3 text-xs text-neutral-300">
+                    <span className="font-medium text-[#E5C158]">Aviso Não Preditivo:</span>{' '}
+                    {activeTrends.non_predictive_notice}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-lg border border-white/8 bg-[#0A0B0E] p-4">
+                      <p className="text-[11px] text-neutral-400">Soma Média vs. Esperado</p>
+                      <p className="mt-1 font-mono-tabular text-lg font-semibold text-[#E5C158]">
+                        {activeTrends.overall_sum_mean !== null
+                          ? activeTrends.overall_sum_mean.toFixed(2)
+                          : '—'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-neutral-400">
+                        Teórico: {activeTrends.theoretical_expected_sum.toFixed(1)}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-white/8 bg-[#0A0B0E] p-4">
+                      <p className="text-[11px] text-neutral-400">Inclinação Linear (Soma/conc.)</p>
+                      <p className="mt-1 font-mono-tabular text-lg font-semibold text-[#F1F2F4]">
+                        {activeTrends.sum_linear_slope_per_contest !== null
+                          ? `${activeTrends.sum_linear_slope_per_contest >= 0 ? '+' : ''}${activeTrends.sum_linear_slope_per_contest.toFixed(4)}`
+                          : '—'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-neutral-400">
+                        {activeTrends.trend_classification === 'estavel'
+                          ? 'Perfil estável na amostra'
+                          : activeTrends.trend_classification === 'inclinacao_ascendente_leve'
+                          ? 'Inclinação ascendente descritiva'
+                          : activeTrends.trend_classification === 'inclinacao_descendente_leve'
+                          ? 'Inclinação descendente descritiva'
+                          : 'Amostra insuficiente'}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-white/8 bg-[#0A0B0E] p-4">
+                      <p className="text-[11px] text-neutral-400">1ª vs. 2ª Metade (Soma)</p>
+                      <p className="mt-1 font-mono-tabular text-sm font-semibold text-[#F1F2F4]">
+                        {activeTrends.sum_first_half_mean !== null
+                          ? activeTrends.sum_first_half_mean.toFixed(1)
+                          : '—'}{' '}
+                        →{' '}
+                        {activeTrends.sum_second_half_mean !== null
+                          ? activeTrends.sum_second_half_mean.toFixed(1)
+                          : '—'}
+                      </p>
+                      <p className="mt-0.5 font-mono-tabular text-[11px] text-neutral-400">
+                        Δ{' '}
+                        {activeTrends.sum_half_delta !== null
+                          ? `${activeTrends.sum_half_delta >= 0 ? '+' : ''}${activeTrends.sum_half_delta.toFixed(2)}`
+                          : '—'}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-white/8 bg-[#0A0B0E] p-4">
+                      <p className="text-[11px] text-neutral-400">Pares Médios / Concurso</p>
+                      <p className="mt-1 font-mono-tabular text-lg font-semibold text-[#8B5CF6]">
+                        {activeTrends.overall_even_mean !== null
+                          ? activeTrends.overall_even_mean.toFixed(2)
+                          : '—'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-neutral-400">
+                        Teórico: {activeTrends.theoretical_expected_evens.toFixed(2)} · Δ metades:{' '}
+                        {activeTrends.even_half_delta !== null
+                          ? `${activeTrends.even_half_delta >= 0 ? '+' : ''}${activeTrends.even_half_delta.toFixed(2)}`
+                          : '—'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {activeTrends.windows.length > 0 && (
+                    <>
+                      <div className="border-t border-white/8 pt-4">
+                        <p className="mb-2 text-xs font-medium text-neutral-400">
+                          Evolução descritiva da soma média (janelas de até {activeTrends.window_size}{' '}
+                          concurso(s))
+                        </p>
+                        <DescriptiveTrendsChart
+                          windows={activeTrends.windows}
+                          expectedSum={activeTrends.theoretical_expected_sum}
+                        />
+                      </div>
+
+                      <div className="overflow-x-auto border-t border-white/8 pt-4">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-white/8 text-neutral-400">
+                            <tr>
+                              <th className="py-2 pr-3 font-medium">Janela</th>
+                              <th className="py-2 px-3 text-right font-medium">N</th>
+                              <th className="py-2 px-3 text-right font-medium">Soma Média</th>
+                              <th className="py-2 px-3 text-right font-medium">Δ vs. Geral</th>
+                              <th className="py-2 px-3 text-right font-medium">Pares Médios</th>
+                              <th className="py-2 px-3 text-right font-medium">Amplitude</th>
+                              <th className="py-2 pl-3 text-right font-medium">Dezenas Únicas</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/6">
+                            {activeTrends.windows.map((w) => (
+                              <tr key={w.window_index} className="hover:bg-white/[0.02]">
+                                <td className="py-2 pr-3 font-mono-tabular text-[#E5C158]">
+                                  J{w.window_index} · {w.label}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono-tabular text-[#F1F2F4]">
+                                  {w.contests_count}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono-tabular text-neutral-200">
+                                  {w.sum_mean.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono-tabular text-neutral-300">
+                                  {w.sum_delta_vs_overall >= 0 ? '+' : ''}
+                                  {w.sum_delta_vs_overall.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono-tabular text-neutral-300">
+                                  {w.even_mean.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono-tabular text-neutral-300">
+                                  {w.amplitude_mean.toFixed(2)}
+                                </td>
+                                <td className="py-2 pl-3 text-right font-mono-tabular text-neutral-300">
+                                  {w.unique_numbers_count}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+
+          {/* Aba 6: Comparador de Períodos */}
           {activeTab === 'comparador' && (
             <section className="rounded-xl border border-white/8 bg-[#12141A] p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1076,7 +1387,11 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                     disabled={compareLoading}
                     className="rounded-lg bg-[#D4AF37] px-4 py-1.5 text-xs font-semibold text-[#0A0B0E] hover:bg-[#E5C158] cursor-pointer"
                   >
-                    {compareLoading ? 'Comparando...' : 'Comparar no Motor Python'}
+                    {compareLoading
+                      ? 'Comparando...'
+                      : engineMode === 'local'
+                      ? 'Comparar (Local Node.js)'
+                      : 'Comparar no Motor Python'}
                   </button>
                 </div>
               </div>
@@ -1212,6 +1527,51 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
                       </tbody>
                     </table>
                   </div>
+
+                  {compareResult.deltas_vs_baseline.length > 0 && (
+                    <div className="grid grid-cols-1 gap-4 border-t border-white/8 pt-4 md:grid-cols-2">
+                      {compareResult.deltas_vs_baseline.map((delta) => (
+                        <div
+                          key={`${delta.baseline_label}->${delta.period_label}`}
+                          className="rounded-lg border border-white/8 bg-[#0A0B0E] p-4 space-y-2.5 text-xs"
+                        >
+                          <p className="font-medium text-[#E5C158]">
+                            {delta.period_label} vs. {delta.baseline_label}
+                          </p>
+                          {!delta.comparable ? (
+                            <p className="text-neutral-400">
+                              Comparação indisponível (um dos períodos está vazio).
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-3">
+                              <div>
+                                <p className="mb-1 text-[11px] text-neutral-400">Maiores altas relativas</p>
+                                <ul className="space-y-1 font-mono-tabular">
+                                  {delta.biggest_relative_increases.slice(0, 5).map((item) => (
+                                    <li key={item.number} className="flex justify-between text-emerald-400">
+                                      <span>{String(item.number).padStart(2, '0')}</span>
+                                      <span>+{(item.rate_delta * 100).toFixed(1)} p.p.</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                              <div>
+                                <p className="mb-1 text-[11px] text-neutral-400">Maiores quedas relativas</p>
+                                <ul className="space-y-1 font-mono-tabular">
+                                  {delta.biggest_relative_decreases.slice(0, 5).map((item) => (
+                                    <li key={item.number} className="flex justify-between text-neutral-300">
+                                      <span>{String(item.number).padStart(2, '0')}</span>
+                                      <span>{(item.rate_delta * 100).toFixed(1)} p.p.</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </section>

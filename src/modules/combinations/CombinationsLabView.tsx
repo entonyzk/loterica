@@ -200,6 +200,9 @@ export const CombinationsLabView: React.FC = () => {
     errorCode?: string;
     errorMessage?: string;
   }>({ status: 'idle' });
+  const [engineMode, setEngineMode] = useState<'local' | 'python'>('local');
+  const apiBase =
+    engineMode === 'local' ? '/api/math/local/combinations' : '/api/math/python/combinations';
 
   // --- Carregamento Inicial do Catálogo ---
   useEffect(() => {
@@ -537,7 +540,7 @@ export const CombinationsLabView: React.FC = () => {
       const budgetCents = parseBrlToCents(maxBudgetBrl);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch('/api/math/python/combinations/analyze', {
+      const res = await fetch(`${apiBase}/analyze`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -564,7 +567,7 @@ export const CombinationsLabView: React.FC = () => {
         status: 'error',
         errorCode: 'NETWORK_ERROR',
         errorMessage:
-          err instanceof Error ? err.message : 'Falha ao consultar /api/math/python/combinations/analyze.',
+          err instanceof Error ? err.message : `Falha ao consultar ${apiBase}/analyze.`,
       });
     }
   }
@@ -597,7 +600,7 @@ export const CombinationsLabView: React.FC = () => {
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch('/api/math/python/combinations/generate', {
+      const res = await fetch(`${apiBase}/generate`, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -617,7 +620,7 @@ export const CombinationsLabView: React.FC = () => {
         status: 'error',
         errorCode: 'NETWORK_ERROR',
         errorMessage:
-          err instanceof Error ? err.message : 'Falha ao consultar /api/math/python/combinations/generate.',
+          err instanceof Error ? err.message : `Falha ao consultar ${apiBase}/generate.`,
       });
     }
   }
@@ -675,7 +678,7 @@ export const CombinationsLabView: React.FC = () => {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
       const [covRes, anaRes] = await Promise.all([
-        fetch('/api/math/python/combinations/coverage', {
+        fetch(`${apiBase}/coverage`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -690,7 +693,7 @@ export const CombinationsLabView: React.FC = () => {
               : {}),
           }),
         }),
-        fetch('/api/math/python/combinations/analyze', {
+        fetch(`${apiBase}/analyze`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -732,7 +735,9 @@ export const CombinationsLabView: React.FC = () => {
         status: 'error',
         errorCode: 'NETWORK_ERROR',
         errorMessage:
-          err instanceof Error ? err.message : 'Falha ao consultar cobertura no motor Python.',
+          err instanceof Error
+            ? err.message
+            : `Falha ao consultar cobertura em ${apiBase}/coverage.`,
       });
     }
   }
@@ -753,7 +758,7 @@ export const CombinationsLabView: React.FC = () => {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch('/api/math/python/combinations/compare', {
+      const res = await fetch(`${apiBase}/compare`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -833,7 +838,9 @@ export const CombinationsLabView: React.FC = () => {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
             <p className="font-display font-semibold text-red-200">
-              Falha no Motor Matemático Python ({state.errorCode ?? 'ERRO'})
+              {engineMode === 'local'
+                ? `Falha no Motor Local Node.js (${state.errorCode ?? 'ERRO'})`
+                : `Falha no Motor Matemático Python (${state.errorCode ?? 'ERRO'})`}
             </p>
             <p className="text-xs leading-relaxed text-red-200/90">
               {state.errorMessage ?? 'Serviço matemático indisponível no momento.'}
@@ -864,7 +871,10 @@ export const CombinationsLabView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
               <span className="text-[#E5C158] font-medium">Etapa 3 · Laboratório de Combinações</span>
               <span aria-hidden="true">·</span>
-              <span>Combinatória Verificável · Motor Python FastAPI</span>
+              <span>
+                Combinatória Verificável ·{' '}
+                {engineMode === 'local' ? 'Motor Local Node.js (BigInt)' : 'Motor Python FastAPI'}
+              </span>
             </div>
             <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F1F2F4]">
               Laboratório de Combinações
@@ -877,12 +887,45 @@ export const CombinationsLabView: React.FC = () => {
             </p>
           </div>
 
-          <div className="rounded-lg border border-white/8 bg-[#0D0F14] px-4 py-3 text-xs text-neutral-300 lg:max-w-xs">
-            <p className="font-medium text-[#E5C158]">Independência Estatística</p>
-            <p className="mt-1 leading-relaxed text-neutral-400">
-              Em sorteios justos e independentes, cada combinação simples possui exatamente a mesma
-              probabilidade teórica de sorteio.
-            </p>
+          <div className="flex flex-col gap-3 lg:max-w-xs">
+            <div
+              role="group"
+              aria-label="Motor de cálculo de combinações"
+              className="inline-flex rounded-lg border border-white/10 bg-[#0D0F14] p-1 self-start lg:self-end"
+            >
+              <button
+                type="button"
+                aria-pressed={engineMode === 'local'}
+                onClick={() => setEngineMode('local')}
+                className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                  engineMode === 'local'
+                    ? 'bg-[#181B22] text-[#E5C158] border border-[#D4AF37]/40'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                Local Node.js (BigInt)
+              </button>
+              <button
+                type="button"
+                aria-pressed={engineMode === 'python'}
+                onClick={() => setEngineMode('python')}
+                className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+                  engineMode === 'python'
+                    ? 'bg-[#181B22] text-[#E5C158] border border-[#D4AF37]/40'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                Python FastAPI
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-white/8 bg-[#0D0F14] px-4 py-3 text-xs text-neutral-300">
+              <p className="font-medium text-[#E5C158]">Independência Estatística</p>
+              <p className="mt-1 leading-relaxed text-neutral-400">
+                Em sorteios justos e independentes, cada combinação simples possui exatamente a mesma
+                probabilidade teórica de sorteio.
+              </p>
+            </div>
           </div>
         </div>
 

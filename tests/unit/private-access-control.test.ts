@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server.ts';
 import * as usersDb from '../../src/db/users.ts';
 import { adminAuth } from '../../src/lib/firebase-admin.ts';
@@ -124,7 +124,7 @@ describe('Etapa 6.2.1 — Controle de Acesso Privado Obrigatório (Backend)', ()
   let server: http.Server;
   let baseUrl: string;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     const app = createApp();
     server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -132,11 +132,8 @@ describe('Etapa 6.2.1 — Controle de Acesso Privado Obrigatório (Backend)', ()
     baseUrl = `http://127.0.0.1:${address.port}`;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-  });
-
-  afterAll(async () => {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))
     );
@@ -150,15 +147,27 @@ describe('Etapa 6.2.1 — Controle de Acesso Privado Obrigatório (Backend)', ()
       { method: 'GET', path: '/api/users/access-status' },
       { method: 'POST', path: '/api/users/access-request', body: { reason: 'Quero testar acesso.' } },
       { method: 'GET', path: '/api/users/profile' },
+      { method: 'PATCH', path: '/api/users/profile', body: { name: 'Teste' } },
+      { method: 'GET', path: '/api/users/101/profile' },
+      { method: 'GET', path: '/api/users/analyses' },
       { method: 'GET', path: '/api/lotteries' },
       { method: 'GET', path: '/api/contests' },
       { method: 'GET', path: '/api/statistics/mega-sena?engine=local' },
       { method: 'GET', path: '/api/docs/openapi.json' },
+      { method: 'GET', path: '/api/simulations/history' },
+      { method: 'POST', path: '/api/simulations/monte-carlo', body: { lotteryCode: 'mega-sena', trials: 100 } },
+      { method: 'POST', path: '/api/simulations/local/monte-carlo', body: { lotteryCode: 'mega-sena', trials: 100 } },
+      { method: 'POST', path: '/api/scenarios/compare', body: {} },
+      { method: 'POST', path: '/api/scenarios/local/compare', body: {} },
       { method: 'GET', path: '/api/admin/users' },
+      { method: 'GET', path: '/api/admin/data-sources' },
+      { method: 'GET', path: '/api/admin/audit-logs' },
+      { method: 'GET', path: '/api/admin/ingestion/overview' },
       { method: 'POST', path: '/api/admin/users/101/approve', body: { role: 'user' } },
       { method: 'POST', path: '/api/admin/users/101/reject', body: {} },
       { method: 'POST', path: '/api/admin/users/101/revoke', body: {} },
       { method: 'PATCH', path: '/api/admin/users/101/role', body: { role: 'analyst' } },
+      { method: 'GET', path: '/api/math/python/health' },
       {
         method: 'POST',
         path: '/api/math/local/theoretical',
@@ -203,11 +212,23 @@ describe('Etapa 6.2.1 — Controle de Acesso Privado Obrigatório (Backend)', ()
 
     const privateTargets = [
       { method: 'GET', path: '/api/users/profile' },
+      { method: 'PATCH', path: '/api/users/profile', body: { name: 'Tentativa' } },
+      { method: 'GET', path: '/api/users/101/profile' },
+      { method: 'GET', path: '/api/users/analyses' },
       { method: 'GET', path: '/api/lotteries' },
       { method: 'GET', path: '/api/contests' },
       { method: 'GET', path: '/api/statistics/mega-sena?engine=local' },
       { method: 'GET', path: '/api/docs/openapi.json' },
+      { method: 'GET', path: '/api/simulations/history' },
+      { method: 'POST', path: '/api/simulations/monte-carlo', body: { lotteryCode: 'mega-sena', trials: 100 } },
+      { method: 'POST', path: '/api/simulations/local/monte-carlo', body: { lotteryCode: 'mega-sena', trials: 100 } },
+      { method: 'POST', path: '/api/scenarios/compare', body: {} },
+      { method: 'POST', path: '/api/scenarios/local/compare', body: {} },
       { method: 'GET', path: '/api/admin/users' },
+      { method: 'GET', path: '/api/admin/data-sources' },
+      { method: 'GET', path: '/api/admin/audit-logs' },
+      { method: 'GET', path: '/api/admin/ingestion/overview' },
+      { method: 'GET', path: '/api/math/python/health' },
       {
         method: 'POST',
         path: '/api/math/local/theoretical',
@@ -503,5 +524,46 @@ describe('Etapa 6.2.1 — Controle de Acesso Privado Obrigatório (Backend)', ()
     expect(listSpy).toHaveBeenCalledWith('pending');
     expect(reviewSpy).toHaveBeenCalledTimes(4);
     expect(roleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('impede auto-escalação via PATCH /profile, acesso cruzado em /:userId/profile e rotas admin/ingestion por user comum', async () => {
+    setupAuthSpies();
+
+    const otherProfileRes = await fetch(`${baseUrl}/api/users/101/profile`, {
+      headers: { Authorization: 'Bearer tok-active-user' },
+    });
+    expect(otherProfileRes.status).toBe(403);
+
+    const roleEscalationRes = await fetch(`${baseUrl}/api/users/profile`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: 'Bearer tok-active-user',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'Usuário Ativo', role: 'super_admin' }),
+    });
+    expect(roleEscalationRes.status).toBe(400);
+
+    const statusEscalationRes = await fetch(`${baseUrl}/api/users/profile`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: 'Bearer tok-active-user',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ name: 'Usuário Ativo', status: 'suspended' }),
+    });
+    expect(statusEscalationRes.status).toBe(400);
+
+    for (const path of [
+      '/api/admin/data-sources',
+      '/api/admin/audit-logs',
+      '/api/admin/ingestion/overview',
+      '/api/math/python/health',
+    ]) {
+      const res = await fetch(`${baseUrl}${path}`, {
+        headers: { Authorization: 'Bearer tok-active-user' },
+      });
+      expect(res.status, `tok-active-user não pode acessar ${path}`).toBe(403);
+    }
   });
 });

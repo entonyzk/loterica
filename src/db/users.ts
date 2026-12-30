@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { accessRequests, auditLogs, users } from './schema.ts';
 
@@ -361,12 +361,38 @@ export async function submitUserAccessRequest(params: {
         status: 'pending',
         updatedAt: now,
       })
-      .where(eq(users.id, params.userId))
+      .where(and(eq(users.id, params.userId), inArray(users.status, ['pending', 'rejected'])))
       .returning(SAFE_USER_COLUMNS);
 
     const updatedUser = updatedUsers[0];
     if (!updatedUser) {
-      throw new AccessManagementError('USER_NOT_FOUND', 404, 'Usuário não encontrado.');
+      const currentRows = await tx
+        .select({ status: users.status })
+        .from(users)
+        .where(eq(users.id, params.userId))
+        .limit(1);
+      if (!currentRows[0]) {
+        throw new AccessManagementError('USER_NOT_FOUND', 404, 'Usuário não encontrado.');
+      }
+      if (currentRows[0].status === 'suspended') {
+        throw new AccessManagementError(
+          'ACCOUNT_SUSPENDED',
+          403,
+          'Esta conta está suspensa. Entre em contato diretamente com o proprietário do aplicativo.'
+        );
+      }
+      if (currentRows[0].status === 'active') {
+        throw new AccessManagementError(
+          'ACCESS_ALREADY_ACTIVE',
+          400,
+          'Sua conta já está autorizada a utilizar o LOTUS AI.'
+        );
+      }
+      throw new AccessManagementError(
+        'INVALID_ACCESS_STATE',
+        409,
+        'Estado da conta alterado durante a solicitação. Atualize a página e tente novamente.'
+      );
     }
 
     if (hasTable) {

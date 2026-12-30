@@ -8,6 +8,12 @@ import { SimulationsView } from '../../src/modules/simulations/SimulationsView';
 let mockedRole: 'user' | 'admin' | null = 'user';
 const mockedSignIn = vi.fn(async () => undefined);
 
+const stableSimAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => {
+  const headers = new Headers(init?.headers);
+  if (mockedRole) headers.set('Authorization', 'Bearer mock-firebase-jwt-token');
+  return globalThis.fetch(input, { ...init, headers });
+};
+
 vi.mock('../../src/modules/auth/AuthContext', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useAuth: () => ({
@@ -28,9 +34,14 @@ vi.mock('../../src/modules/auth/AuthContext', () => ({
     idToken: mockedRole ? 'mock-firebase-jwt-token' : null,
     loading: false,
     authError: null,
+    accessStatus: mockedRole ? 'active' : 'unauthenticated',
+    accessRequest: null,
     signInWithGoogle: mockedSignIn,
     logout: async () => undefined,
     refreshProfile: async () => undefined,
+    submitAccessRequest: async () => undefined,
+    getFreshIdToken: async () => (mockedRole ? 'mock-firebase-jwt-token' : null),
+    authFetch: stableSimAuthFetch,
   }),
 }));
 

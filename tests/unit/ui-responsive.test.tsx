@@ -2,6 +2,39 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const stableRespAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init);
+const stableRespNoop = async () => undefined;
+
+vi.mock('../../src/modules/auth/AuthContext', () => ({
+  AuthProvider: ({ children }: { children: unknown }) => children,
+  useAuth: () => ({
+    firebaseUser: { uid: 'uid-resp-test', email: 'resp@lotus.local' },
+    profile: {
+      id: 1,
+      uid: 'uid-resp-test',
+      name: 'Operador Responsivo',
+      email: 'resp@lotus.local',
+      role: 'user',
+      status: 'active',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:00.000Z',
+    },
+    activity: null,
+    idToken: 'mock-resp-token',
+    loading: false,
+    authError: null,
+    accessStatus: 'active',
+    accessRequest: null,
+    signInWithGoogle: stableRespNoop,
+    logout: stableRespNoop,
+    refreshProfile: stableRespNoop,
+    submitAccessRequest: stableRespNoop,
+    getFreshIdToken: async () => 'mock-resp-token',
+    authFetch: stableRespAuthFetch,
+  }),
+}));
+
 import App from '../../src/App';
 import { computeSpecializedModalityAnalysis } from '../../src/modules/probabilities/specialized';
 

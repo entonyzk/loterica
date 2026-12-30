@@ -1024,7 +1024,12 @@ describe('Unitários — Etapa 5.3 Fase 2: Bridge Node.js Monte Carlo e Laborat�
     expect(ana501.status).toBe(501);
     expect((await ana501.json()).error).toBe('NOT_IMPLEMENTED');
 
-    const openapiRes = await fetch(`${fullSrv.url}/api/docs/openapi.json`);
+    const openapiUnauth = await fetch(`${fullSrv.url}/api/docs/openapi.json`);
+    expect(openapiUnauth.status).toBe(401);
+
+    const openapiRes = await fetch(`${fullSrv.url}/api/docs/openapi.json`, {
+      headers: { Authorization: 'Bearer token-heavy-user' },
+    });
     expect(openapiRes.status).toBe(200);
     const openapi = await openapiRes.json();
     expect(openapi.paths['/api/simulations/monte-carlo'].post['x-lotus-status']).toBe('implemented');

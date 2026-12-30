@@ -28,7 +28,7 @@ export const users = pgTable(
     name: text('name').notNull(),
     email: text('email').notNull().unique(),
     passwordHash: text('password_hash'),
-    status: text('status').notNull().default('active'), // 'active' | 'suspended' | 'pending'
+    status: text('status').notNull().default('pending'), // 'pending' | 'active' | 'rejected' | 'suspended'
     role: text('role').notNull().default('user'), // 'user' | 'analyst' | 'admin' | 'super_admin'
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -36,6 +36,41 @@ export const users = pgTable(
   (table) => [
     index('idx_users_role').on(table.role),
     index('idx_users_status').on(table.status),
+    check(
+      'chk_users_status_allowed',
+      sql`${table.status} IN ('pending', 'active', 'rejected', 'suspended')`
+    ),
+  ]
+);
+
+/**
+ * 1B. ACCESS_REQUESTS (Etapa 6.2.1 — Acesso Privado Obrigatório)
+ * Registro persistente de solicitações e decisões de aprovação/rejeição/revogação.
+ */
+export const accessRequests = pgTable(
+  'access_requests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    reason: text('reason'),
+    status: text('status').notNull().default('pending'), // 'pending' | 'approved' | 'rejected' | 'revoked'
+    reviewedByUserId: integer('reviewed_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reviewNote: text('review_note'),
+    requestedAt: timestamp('requested_at', { withTimezone: true }).defaultNow().notNull(),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_access_requests_status').on(table.status, table.requestedAt),
+    check(
+      'chk_access_requests_status_allowed',
+      sql`${table.status} IN ('pending', 'approved', 'rejected', 'revoked')`
+    ),
   ]
 );
 
@@ -961,13 +996,28 @@ export const retentionJobRuns = pgTable(
 
 // --- Drizzle Relations ---
 
-export const usersRelations = relations(users, ({ many }) => ({
+export const usersRelations = relations(users, ({ many, one }) => ({
   analyses: many(analysisHistory),
   simulations: many(simulations),
   bets: many(userBets),
   strategies: many(strategies),
   backtestRuns: many(backtestRuns),
   auditLogs: many(auditLogs),
+  accessRequest: one(accessRequests, {
+    fields: [users.id],
+    references: [accessRequests.userId],
+  }),
+}));
+
+export const accessRequestsRelations = relations(accessRequests, ({ one }) => ({
+  user: one(users, {
+    fields: [accessRequests.userId],
+    references: [users.id],
+  }),
+  reviewedBy: one(users, {
+    fields: [accessRequests.reviewedByUserId],
+    references: [users.id],
+  }),
 }));
 
 export const lotteryTypesRelations = relations(lotteryTypes, ({ many }) => ({

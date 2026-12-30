@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Search } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
 import { formatApiErrorMessage, parseApiErrorResponse } from '../ui/api-error';
 
 interface SpecialEventItem {
@@ -68,6 +69,7 @@ function formatBrlFromCents(cents: number | null | undefined): string {
 }
 
 export const LotteriesView: React.FC = () => {
+  const { authFetch } = useAuth();
   const [lotteries, setLotteries] = useState<LotteryItem[]>([]);
   const [selected, setSelected] = useState<LotteryItem | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'with_events' | 'awaiting_rules'>('all');
@@ -79,7 +81,7 @@ export const LotteriesView: React.FC = () => {
     let active = true;
     async function loadLotteries() {
       try {
-        const res = await fetch('/api/lotteries');
+        const res = await authFetch('/api/lotteries');
         if (!res.ok) {
           const parsedErr = await parseApiErrorResponse(
             res,
@@ -109,7 +111,7 @@ export const LotteriesView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   const filtered = useMemo(() => {
     return lotteries.filter((item) => {

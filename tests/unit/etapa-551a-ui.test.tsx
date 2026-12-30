@@ -116,8 +116,22 @@ describe('Etapa 5.5.1-A UI — F-06 (recibo indisponível) e F-08 (AuthContext)'
   it('F-08: usa onIdTokenChanged, restaura sessão, atualiza token sem duplicar listener e limpa estado no logout', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        new Response(
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/users/access-status')) {
+          return new Response(
+            JSON.stringify({
+              authorized: true,
+              status: 'active',
+              role: 'user',
+              email: 'ana@lotus.test',
+              name: 'Ana Silva',
+              accessRequest: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
           JSON.stringify({
             profile: {
               id: 1,
@@ -131,8 +145,8 @@ describe('Etapa 5.5.1-A UI — F-06 (recibo indisponível) e F-08 (AuthContext)'
             },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      )
+        );
+      })
     );
 
     const { unmount } = render(

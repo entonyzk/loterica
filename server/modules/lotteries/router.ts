@@ -20,9 +20,11 @@ import {
   selectActiveTariffVersion,
   selectActiveVerifiedRuleVersion,
 } from '../../../src/modules/probabilities/rule-validity.ts';
+import { requireAuth } from '../../middleware/auth.ts';
 import { validateQuery } from '../../middleware/validate.ts';
 
 export const lotteriesRouter = Router();
+lotteriesRouter.use(requireAuth);
 
 const ensureSeededOnce = ensureInitialCatalogSeededOnce;
 

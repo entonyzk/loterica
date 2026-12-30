@@ -4,8 +4,17 @@ import { z } from 'zod';
 import { db } from '../../../src/db/index.ts';
 import { auditLogs, dataSources } from '../../../src/db/schema.ts';
 import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
+import {
+  ALLOWED_USER_STATUSES,
+  ASSIGNABLE_NON_OWNER_ROLES,
+  AccessManagementError,
+  listUsersForSuperAdmin,
+  reviewUserAccessBySuperAdmin,
+  updateUserRoleBySuperAdmin,
+  type UserStatus,
+} from '../../../src/db/users.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../../middleware/auth.ts';
-import { validateBody } from '../../middleware/validate.ts';
+import { validateBody, validateQuery } from '../../middleware/validate.ts';
 import {
   listRetentionJobRuns,
   runRetentionJob,
@@ -26,9 +35,201 @@ const retentionRunBodySchema = z
   })
   .strict();
 
+const listUsersQuerySchema = z.object({
+  status: z.enum(ALLOWED_USER_STATUSES).optional(),
+});
+
+const approveUserBodySchema = z
+  .object({
+    role: z.enum(ASSIGNABLE_NON_OWNER_ROLES).optional(),
+    note: z.string().trim().max(400).optional(),
+  })
+  .strict();
+
+const reviewNoteBodySchema = z
+  .object({
+    note: z.string().trim().max(400).optional(),
+  })
+  .strict();
+
+const updateRoleBodySchema = z
+  .object({
+    role: z.enum(ASSIGNABLE_NON_OWNER_ROLES),
+    note: z.string().trim().max(400).optional(),
+  })
+  .strict();
+
 export const adminRouter = Router();
 
 adminRouter.use(requireAuth, requireRole(['admin', 'super_admin']));
+
+function parseTargetUserId(raw: unknown): number | null {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+function handleAccessManagementError(res: Parameters<typeof adminRouter.get>[1] extends (...args: infer A) => unknown ? A[1] : never, error: unknown, fallbackMessage: string) {
+  if (error instanceof AccessManagementError) {
+    return res.status(error.statusCode).json({
+      error: error.code,
+      message: error.message,
+    });
+  }
+  console.error('Access management error:', error);
+  return res.status(500).json({
+    error: 'DATABASE_ERROR',
+    message: fallbackMessage,
+  });
+}
+
+// --- Gestão de Acesso Privado: EXCLUSIVO para super_admin ---
+
+adminRouter.get(
+  '/users',
+  requireRole(['super_admin']),
+  validateQuery(listUsersQuerySchema),
+  async (req: AuthRequest, res) => {
+    try {
+      const q = (req as unknown as { validatedQuery: { status?: UserStatus } }).validatedQuery;
+      const items = await listUsersForSuperAdmin(q.status);
+      return res.json({
+        total: items.length,
+        items,
+      });
+    } catch (error) {
+      return handleAccessManagementError(
+        res,
+        error,
+        'Erro ao listar usuários e solicitações de acesso.'
+      );
+    }
+  }
+);
+
+adminRouter.post(
+  '/users/:userId/approve',
+  requireRole(['super_admin']),
+  validateBody(approveUserBodySchema),
+  async (req: AuthRequest, res) => {
+    const targetUserId = parseTargetUserId(req.params.userId);
+    if (!targetUserId) {
+      return res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador de usuário inválido.',
+      });
+    }
+    try {
+      const body = req.body as z.infer<typeof approveUserBodySchema>;
+      const user = await reviewUserAccessBySuperAdmin({
+        actorId: req.dbUser!.id,
+        actorUid: req.dbUser!.uid,
+        actorRole: req.dbUser!.role,
+        targetUserId,
+        action: 'approve',
+        role: body.role,
+        note: body.note,
+        ipAddress: req.ip ?? null,
+      });
+      return res.json({ user });
+    } catch (error) {
+      return handleAccessManagementError(res, error, 'Erro ao aprovar acesso do usuário.');
+    }
+  }
+);
+
+adminRouter.post(
+  '/users/:userId/reject',
+  requireRole(['super_admin']),
+  validateBody(reviewNoteBodySchema),
+  async (req: AuthRequest, res) => {
+    const targetUserId = parseTargetUserId(req.params.userId);
+    if (!targetUserId) {
+      return res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador de usuário inválido.',
+      });
+    }
+    try {
+      const body = req.body as z.infer<typeof reviewNoteBodySchema>;
+      const user = await reviewUserAccessBySuperAdmin({
+        actorId: req.dbUser!.id,
+        actorUid: req.dbUser!.uid,
+        actorRole: req.dbUser!.role,
+        targetUserId,
+        action: 'reject',
+        note: body.note,
+        ipAddress: req.ip ?? null,
+      });
+      return res.json({ user });
+    } catch (error) {
+      return handleAccessManagementError(res, error, 'Erro ao recusar solicitação de acesso.');
+    }
+  }
+);
+
+adminRouter.post(
+  '/users/:userId/revoke',
+  requireRole(['super_admin']),
+  validateBody(reviewNoteBodySchema),
+  async (req: AuthRequest, res) => {
+    const targetUserId = parseTargetUserId(req.params.userId);
+    if (!targetUserId) {
+      return res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador de usuário inválido.',
+      });
+    }
+    try {
+      const body = req.body as z.infer<typeof reviewNoteBodySchema>;
+      const user = await reviewUserAccessBySuperAdmin({
+        actorId: req.dbUser!.id,
+        actorUid: req.dbUser!.uid,
+        actorRole: req.dbUser!.role,
+        targetUserId,
+        action: 'revoke',
+        note: body.note,
+        ipAddress: req.ip ?? null,
+      });
+      return res.json({ user });
+    } catch (error) {
+      return handleAccessManagementError(res, error, 'Erro ao revogar acesso do usuário.');
+    }
+  }
+);
+
+adminRouter.patch(
+  '/users/:userId/role',
+  requireRole(['super_admin']),
+  validateBody(updateRoleBodySchema),
+  async (req: AuthRequest, res) => {
+    const targetUserId = parseTargetUserId(req.params.userId);
+    if (!targetUserId) {
+      return res.status(400).json({
+        error: 'VALIDATION_ERROR',
+        message: 'Identificador de usuário inválido.',
+      });
+    }
+    try {
+      const body = req.body as z.infer<typeof updateRoleBodySchema>;
+      const user = await updateUserRoleBySuperAdmin({
+        actorId: req.dbUser!.id,
+        actorUid: req.dbUser!.uid,
+        actorRole: req.dbUser!.role,
+        targetUserId,
+        role: body.role,
+        note: body.note,
+        ipAddress: req.ip ?? null,
+      });
+      return res.json({ user });
+    } catch (error) {
+      return handleAccessManagementError(
+        res,
+        error,
+        'Erro ao atualizar o nível de permissão do usuário.'
+      );
+    }
+  }
+);
 
 adminRouter.get('/data-sources', async (req: AuthRequest, res) => {
   try {

@@ -86,7 +86,7 @@ function parseBrlToCents(raw: string): number | null {
 }
 
 export const CombinationsLabView: React.FC = () => {
-  const { idToken } = useAuth();
+  const { idToken, authFetch } = useAuth();
   // --- Catálogo & Regras Oficiais ---
   const [lotteries, setLotteries] = useState<ModalitySummaryItem[]>([]);
   const [selectedLotteryId, setSelectedLotteryId] = useState<number | null>(null);
@@ -210,7 +210,7 @@ export const CombinationsLabView: React.FC = () => {
     async function loadLotteries() {
       setLoadingCatalog(true);
       try {
-        const res = await fetch('/api/lotteries');
+        const res = await authFetch('/api/lotteries');
         if (!res.ok) throw new Error('Falha ao carregar catálogo de loterias.');
         const data = await res.json();
         if (!active) return;
@@ -234,7 +234,7 @@ export const CombinationsLabView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   // --- Carregamento Detalhado da Modalidade ---
   useEffect(() => {
@@ -243,8 +243,8 @@ export const CombinationsLabView: React.FC = () => {
     async function loadDetail() {
       try {
         const [detRes, conRes] = await Promise.all([
-          fetch(`/api/lotteries/${selectedLotteryId}`),
-          fetch(`/api/contests?lotteryId=${selectedLotteryId}&limit=30`),
+          authFetch(`/api/lotteries/${selectedLotteryId}`),
+          authFetch(`/api/contests?lotteryId=${selectedLotteryId}&limit=30`),
         ]);
         if (!detRes.ok) throw new Error('Falha ao carregar regras da modalidade.');
         const detData: ModalityDetailResponse = await detRes.json();

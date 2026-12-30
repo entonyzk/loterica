@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Database, Layers, ShieldCheck, Sigma } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
 import { buildHypergeometricDistribution } from '../probabilities/combinatorics';
 
 export type NavSectionId =
@@ -150,6 +151,7 @@ const MODULE_ROADMAP = [
 ];
 
 export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate }) => {
+  const { authFetch } = useAuth();
   const [lotteriesCount, setLotteriesCount] = useState<number | null>(null);
   const [specialEventsCount, setSpecialEventsCount] = useState<number | null>(null);
   const [contestsCount, setContestsCount] = useState<number | null>(null);
@@ -167,7 +169,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
           if (!res.ok) throw new Error('Diagnóstico de ambiente indisponível.');
           return (await res.json()) as HealthSummary;
         }),
-        fetch('/api/lotteries').then(async (res) => {
+        authFetch('/api/lotteries').then(async (res) => {
           const body = await res.json().catch(() => null);
           if (!res.ok) {
             return {
@@ -181,7 +183,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
           }
           return { ok: true as const, data: body };
         }),
-        fetch('/api/contests?limit=5').then(async (res) => {
+        authFetch('/api/contests?limit=5').then(async (res) => {
           const body = await res.json().catch(() => null);
           if (!res.ok) {
             return {
@@ -251,7 +253,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   // Curva teórica ilustrativa pura (amostragem hipergeométrica genérica N=50, k=5, m=5)
   const theoreticalCurve = useMemo(() => buildHypergeometricDistribution(50, 5, 5), []);

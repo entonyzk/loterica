@@ -14,9 +14,11 @@ import {
   lotteryTypes,
   prizeTiers,
 } from '../../../src/db/schema.ts';
+import { requireAuth } from '../../middleware/auth.ts';
 import { validateQuery } from '../../middleware/validate.ts';
 
 export const contestsRouter = Router();
+contestsRouter.use(requireAuth);
 
 const listContestsSchema = z.object({
   lotteryId: z.coerce.number().int().positive().optional(),

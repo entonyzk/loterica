@@ -23,6 +23,7 @@ export interface AuthRequest extends Request {
 
 export type RequireAuthOptions = {
   checkRevoked?: boolean;
+  allowUnapproved?: boolean;
 };
 
 const DB_UNAVAILABLE_CODES = new Set([
@@ -190,11 +191,33 @@ export function createRequireAuth(options: RequireAuthOptions = {}) {
       });
     }
 
-    if (dbUser.status === 'suspended') {
-      return res.status(403).json({
-        error: 'ACCOUNT_SUSPENDED',
-        message: 'Esta conta encontra-se suspensa pelo administrador.',
-      });
+    // 5. Autorização explícita (acesso negado por padrão: apenas status === 'active' é autorizado)
+    if (!options.allowUnapproved) {
+      if (dbUser.status === 'suspended') {
+        return res.status(403).json({
+          error: 'ACCOUNT_SUSPENDED',
+          message: 'Esta conta encontra-se suspensa pelo proprietário do aplicativo.',
+        });
+      }
+      if (dbUser.status === 'rejected') {
+        return res.status(403).json({
+          error: 'ACCESS_REJECTED',
+          message: 'Sua solicitação de acesso foi recusada pelo proprietário do aplicativo.',
+        });
+      }
+      if (dbUser.status === 'pending') {
+        return res.status(403).json({
+          error: 'ACCESS_PENDING',
+          message:
+            'Seu acesso ao LOTUS AI está pendente de aprovação explícita do proprietário.',
+        });
+      }
+      if (dbUser.status !== 'active') {
+        return res.status(403).json({
+          error: 'ACCESS_NOT_AUTHORIZED',
+          message: 'Conta não autorizada para acessar o LOTUS AI.',
+        });
+      }
     }
 
     req.dbUser = dbUser;
@@ -204,12 +227,32 @@ export function createRequireAuth(options: RequireAuthOptions = {}) {
 
 export const requireAuth = createRequireAuth();
 
+/**
+ * Permite identificar usuários autenticados via Firebase mesmo antes da aprovação,
+ * exclusivamente para consultar o próprio status e enviar solicitação de acesso.
+ */
+export const requireAuthenticatedIdentity = createRequireAuth({ allowUnapproved: true });
+
 export const requireRole = (allowedRoles: ReadonlyArray<UserRole>) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.dbUser) {
       return res.status(401).json({
         error: 'UNAUTHORIZED',
         message: 'Autenticação obrigatória para acessar este recurso.',
+      });
+    }
+
+    if (req.dbUser.status !== 'active') {
+      return res.status(403).json({
+        error:
+          req.dbUser.status === 'pending'
+            ? 'ACCESS_PENDING'
+            : req.dbUser.status === 'rejected'
+              ? 'ACCESS_REJECTED'
+              : req.dbUser.status === 'suspended'
+                ? 'ACCOUNT_SUSPENDED'
+                : 'ACCESS_NOT_AUTHORIZED',
+        message: 'Conta não autorizada para executar esta operação.',
       });
     }
 
@@ -240,7 +283,6 @@ export const optionalAuth = async (
   try {
     decodedToken = await adminAuth.verifyIdToken(token, false);
   } catch {
-    // Em rotas públicas com autenticação opcional, ignora token inválido sem bloquear leitura pública.
     return next();
   }
 
@@ -258,7 +300,7 @@ export const optionalAuth = async (
       decodedToken.name,
       decodedToken.email_verified === true
     );
-    if (dbUser.status !== 'suspended') {
+    if (dbUser.status === 'active') {
       req.dbUser = dbUser;
     }
   } catch (dbError) {

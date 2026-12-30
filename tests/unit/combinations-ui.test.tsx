@@ -2,6 +2,39 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const stableCombAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init);
+const stableCombNoop = async () => undefined;
+
+vi.mock('../../src/modules/auth/AuthContext', () => ({
+  AuthProvider: ({ children }: { children: unknown }) => children,
+  useAuth: () => ({
+    firebaseUser: { uid: 'uid-comb-test', email: 'comb@lotus.local' },
+    profile: {
+      id: 1,
+      uid: 'uid-comb-test',
+      name: 'Operador Combinações',
+      email: 'comb@lotus.local',
+      role: 'user',
+      status: 'active',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:00.000Z',
+    },
+    activity: null,
+    idToken: 'mock-comb-token',
+    loading: false,
+    authError: null,
+    accessStatus: 'active',
+    accessRequest: null,
+    signInWithGoogle: stableCombNoop,
+    logout: stableCombNoop,
+    refreshProfile: stableCombNoop,
+    submitAccessRequest: stableCombNoop,
+    getFreshIdToken: async () => 'mock-comb-token',
+    authFetch: stableCombAuthFetch,
+  }),
+}));
+
 import App from '../../src/App';
 
 function buildAnalyzeMockResponse() {

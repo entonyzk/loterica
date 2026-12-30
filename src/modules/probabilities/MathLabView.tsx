@@ -499,7 +499,7 @@ const MemoryPanel: React.FC<{ memory: CalculationMemoryEntry }> = ({ memory }) =
 );
 
 export const MathLabView: React.FC = () => {
-  const { idToken } = useAuth();
+  const { idToken, authFetch } = useAuth();
   const [mode, setMode] = useState<CalculationMode>('free');
   const [specializedTab, setSpecializedTab] = useState<SpecializedTab>('probabilities');
 
@@ -558,7 +558,7 @@ export const MathLabView: React.FC = () => {
       setLotteriesLoading(true);
       setLotteriesError(null);
       try {
-        const res = await fetch('/api/lotteries');
+        const res = await authFetch('/api/lotteries');
         if (!res.ok) {
           throw new Error(`Erro HTTP ${res.status} ao carregar modalidades.`);
         }
@@ -582,7 +582,7 @@ export const MathLabView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   // Carrega versões de regra ao trocar modalidade
   useEffect(() => {
@@ -594,7 +594,7 @@ export const MathLabView: React.FC = () => {
     const loadDetail = async () => {
       setDetailLoading(true);
       try {
-        const res = await fetch(`/api/lotteries/${selectedLotteryId}`);
+        const res = await authFetch(`/api/lotteries/${selectedLotteryId}`);
         if (!res.ok) {
           throw new Error(`Erro HTTP ${res.status} ao carregar regras da modalidade.`);
         }
@@ -612,7 +612,7 @@ export const MathLabView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [selectedLotteryId]);
+  }, [selectedLotteryId, authFetch]);
 
   // Carrega concursos históricos (quando disponíveis) ao trocar modalidade
   useEffect(() => {
@@ -624,7 +624,7 @@ export const MathLabView: React.FC = () => {
     let active = true;
     const loadContests = async () => {
       try {
-        const res = await fetch(`/api/contests?lotteryId=${selectedLotteryId}&limit=50`);
+        const res = await authFetch(`/api/contests?lotteryId=${selectedLotteryId}&limit=50`);
         if (!res.ok) return;
         const data = (await res.json()) as { items?: ContestReferenceItem[] };
         if (!active) return;
@@ -641,7 +641,7 @@ export const MathLabView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [selectedLotteryId]);
+  }, [selectedLotteryId, authFetch]);
 
   const selectedContest = useMemo(
     () => contests.find((c) => c.id === selectedContestId) ?? null,

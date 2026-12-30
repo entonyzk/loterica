@@ -15,20 +15,26 @@ const authMockState = vi.hoisted(() => ({
   profile: null as null | { name: string; role: string },
 }));
 
+const stableAuthFetch = (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init);
+const stableNoop = vi.fn();
+
 vi.mock('../../src/modules/auth/AuthContext', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useAuth: () => ({
-    firebaseUser: authMockState.firebaseUser,
-    profile: authMockState.profile,
+    firebaseUser: authMockState.firebaseUser ?? { uid: 'uid-nav-test', email: 'nav@lotus.local' },
+    profile: authMockState.profile ?? { name: 'Navegador Teste', role: 'user', status: 'active' },
     activity: null,
-    idToken: null,
+    idToken: 'mock-nav-token',
     loading: false,
     authError: null,
-    signInWithGoogle: vi.fn(),
-    logout: vi.fn(),
-    refreshProfile: vi.fn(),
-    getFreshIdToken: vi.fn(),
-    authFetch: vi.fn(),
+    accessStatus: 'active',
+    accessRequest: null,
+    signInWithGoogle: stableNoop,
+    logout: stableNoop,
+    refreshProfile: stableNoop,
+    submitAccessRequest: stableNoop,
+    getFreshIdToken: async () => 'mock-nav-token',
+    authFetch: stableAuthFetch,
   }),
 }));
 

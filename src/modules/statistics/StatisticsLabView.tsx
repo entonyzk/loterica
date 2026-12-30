@@ -55,7 +55,7 @@ interface StatisticsLabViewProps {
 }
 
 export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate }) => {
-  const { idToken } = useAuth();
+  const { idToken, authFetch } = useAuth();
   const [lotteries, setLotteries] = useState<LotteryOption[]>([]);
   const [selectedLotteryCode, setSelectedLotteryCode] = useState<string>('mega-sena');
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('all');
@@ -95,7 +95,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
 
   useEffect(() => {
     let active = true;
-    fetch('/api/lotteries')
+    authFetch('/api/lotteries')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Falha ao carregar modalidades.'))))
       .then((json) => {
         if (!active || !Array.isArray(json.items)) return;
@@ -109,7 +109,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   const buildQueryString = useCallback(() => {
     const qs = new URLSearchParams();
@@ -137,11 +137,8 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     setLocalTrendsFallback(null);
     setTrendsError(null);
     try {
-      const headers: HeadersInit = {};
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch(
-        `/api/statistics/${encodeURIComponent(selectedLotteryCode)}?${buildQueryString()}`,
-        { headers }
+      const res = await authFetch(
+        `/api/statistics/${encodeURIComponent(selectedLotteryCode)}?${buildQueryString()}`
       );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -162,7 +159,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     } finally {
       setLoading(false);
     }
-  }, [selectedLotteryCode, buildQueryString, idToken]);
+  }, [selectedLotteryCode, buildQueryString, authFetch]);
 
   useEffect(() => {
     loadStatistics();
@@ -198,7 +195,7 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     try {
       const qs = new URLSearchParams(buildQueryString());
       qs.set('focusNumber', String(num));
-      const res = await fetch(
+      const res = await authFetch(
         `/api/statistics/${encodeURIComponent(selectedLotteryCode)}/cooccurrences?${qs.toString()}`
       );
       const json = await res.json();
@@ -232,13 +229,11 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
         })),
         saveToHistory: Boolean(saveToHistory && idToken),
       };
-      const headers: HeadersInit = { 'Content-Type': 'application/json' };
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch(
+      const res = await authFetch(
         `/api/statistics/${encodeURIComponent(selectedLotteryCode)}/compare-periods`,
         {
           method: 'POST',
-          headers,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         }
       );
@@ -260,11 +255,8 @@ export const StatisticsLabView: React.FC<StatisticsLabViewProps> = ({ onNavigate
     try {
       const qs = new URLSearchParams(buildQueryString());
       qs.set('engine', 'local');
-      const headers: HeadersInit = {};
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch(
-        `/api/statistics/${encodeURIComponent(selectedLotteryCode)}/trends?${qs.toString()}`,
-        { headers }
+      const res = await authFetch(
+        `/api/statistics/${encodeURIComponent(selectedLotteryCode)}/trends?${qs.toString()}`
       );
       const json = await res.json();
       if (!res.ok) {

@@ -2,7 +2,7 @@ import http from 'node:http';
 import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CorsForbiddenError,
   buildCorsOptionsDelegate,
@@ -10,6 +10,8 @@ import {
 } from '../../server/config/security.ts';
 import { mathRouter } from '../../server/modules/math-bridge/router.ts';
 import { buildOpenApiSpec } from '../../server/openapi.ts';
+import * as usersDb from '../../src/db/users.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
 
 function createSecurityTestApp(isProd: boolean) {
   const app = express();
@@ -85,12 +87,42 @@ describe('Unitários — Segurança HTTP, Helmet CSP, CORS e OpenAPI', () => {
         'implemented'
       );
 
-      const badMath = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+      const unauthMath = await fetch(`${baseUrl}/api/math/local/theoretical`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ universeSize: 10, drawnCount: 15, chosenCount: 5 }),
       });
-      expect(badMath.status).toBe(400);
+      expect(unauthMath.status).toBe(401);
+
+      const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+        uid: 'uid-sec-user',
+        email: 'sec@lotus.test',
+        email_verified: true,
+      } as never);
+      const userSpy = vi.spyOn(usersDb, 'getOrCreateUser').mockResolvedValue({
+        id: 1,
+        uid: 'uid-sec-user',
+        name: 'Sec User',
+        email: 'sec@lotus.test',
+        status: 'active',
+        role: 'user',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      try {
+        const badMath = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer test-sec-token',
+          },
+          body: JSON.stringify({ universeSize: 10, drawnCount: 15, chosenCount: 5 }),
+        });
+        expect(badMath.status).toBe(400);
+      } finally {
+        verifySpy.mockRestore();
+        userSpy.mockRestore();
+      }
 
       const planned = await fetch(`${baseUrl}/api/simulations`, { method: 'POST' });
       expect(planned.status).toBe(501);

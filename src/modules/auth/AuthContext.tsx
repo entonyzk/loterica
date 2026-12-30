@@ -28,6 +28,23 @@ export interface ActivitySummary {
   betsCount: number;
 }
 
+export type AccountAccessStatus =
+  | 'loading'
+  | 'unauthenticated'
+  | 'pending'
+  | 'active'
+  | 'rejected'
+  | 'suspended'
+  | 'error';
+
+export interface AccessRequestInfo {
+  status: string;
+  reason: string | null;
+  reviewNote: string | null;
+  requestedAt: string | null;
+  reviewedAt: string | null;
+}
+
 export interface AuthFetchExtraOptions {
   allowNonIdempotentRetry?: boolean;
 }
@@ -36,12 +53,15 @@ interface AuthContextValue {
   firebaseUser: User | null;
   profile: UserProfileData | null;
   activity: ActivitySummary | null;
+  accessStatus: AccountAccessStatus;
+  accessRequest: AccessRequestInfo | null;
   idToken: string | null;
   loading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  submitAccessRequest: (reason: string) => Promise<{ ok: boolean; message: string }>;
   getFreshIdToken: (forceRefresh?: boolean) => Promise<string | null>;
   authFetch: (
     input: RequestInfo | URL,
@@ -65,6 +85,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [idToken, setIdToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfileData | null>(null);
   const [activity, setActivity] = useState<ActivitySummary | null>(null);
+  const [accessStatus, setAccessStatus] = useState<AccountAccessStatus>('loading');
+  const [accessRequest, setAccessRequest] = useState<AccessRequestInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -73,17 +95,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const activeTokenRef = useRef<string | null>(null);
   const syncedUidRef = useRef<string | null>(null);
 
-  const clearSessionState = useCallback((errorMessage?: string) => {
-    activeUserRef.current = null;
-    activeTokenRef.current = null;
-    syncedUidRef.current = null;
-    setIdToken(null);
-    setProfile(null);
-    setActivity(null);
-    if (errorMessage) {
-      setAuthError(errorMessage);
-    }
-  }, []);
+  const clearSessionState = useCallback(
+    (errorMessage?: string, nextAccessStatus: AccountAccessStatus = 'unauthenticated') => {
+      activeUserRef.current = null;
+      activeTokenRef.current = null;
+      syncedUidRef.current = null;
+      setIdToken(null);
+      setProfile(null);
+      setActivity(null);
+      setAccessRequest(null);
+      setAccessStatus(nextAccessStatus);
+      if (errorMessage) {
+        setAuthError(errorMessage);
+      }
+    },
+    []
+  );
 
   const getFreshIdToken = useCallback(
     async (forceRefresh = false): Promise<string | null> => {
@@ -91,7 +118,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!currentUser) return null;
       try {
         const refreshed = await currentUser.getIdToken(forceRefresh);
-        if (activeUserRef.current?.uid === currentUser.uid || auth.currentUser?.uid === currentUser.uid) {
+        if (
+          activeUserRef.current?.uid === currentUser.uid ||
+          auth.currentUser?.uid === currentUser.uid
+        ) {
           activeTokenRef.current = refreshed;
           setIdToken(refreshed);
         }
@@ -110,7 +140,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (signOutErr) {
       console.error('Error signing out after invalid session:', signOutErr);
     }
-    clearSessionState('Sua sessão expirou ou foi revogada. Faça login novamente para continuar.');
+    clearSessionState(
+      'Sua sessão expirou ou foi revogada. Faça login novamente para continuar.',
+      'unauthenticated'
+    );
   }, [clearSessionState]);
 
   const syncProfileWithBackend = useCallback(
@@ -126,7 +159,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         try {
           for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-            const response = await authenticatedFetch(
+            const statusResponse = await authenticatedFetch(
+              '/api/users/access-status',
+              { method: 'GET' },
+              {
+                token,
+                refreshToken: () => getFreshIdToken(true),
+                onSessionInvalid: handleInvalidSession,
+              }
+            );
+
+            if (expectedUid && activeUserRef.current?.uid !== expectedUid) {
+              return;
+            }
+
+            if (statusResponse.status === 401) {
+              return;
+            }
+
+            if (transientStatuses.has(statusResponse.status) && attempt < maxAttempts) {
+              await new Promise((resolve) => setTimeout(resolve, attempt * 800));
+              continue;
+            }
+
+            if (!statusResponse.ok) {
+              const errData = await statusResponse.json().catch(() => ({}));
+              const message =
+                typeof errData?.message === 'string' && errData.message.trim()
+                  ? errData.message
+                  : `Falha ao validar autorização no servidor (HTTP ${statusResponse.status}).`;
+              throw new Error(message);
+            }
+
+            const statusData = (await statusResponse.json()) as {
+              authorized?: boolean;
+              status?: string;
+              accessRequest?: AccessRequestInfo | null;
+            };
+
+            const normalizedStatus: AccountAccessStatus =
+              statusData.status === 'active'
+                ? 'active'
+                : statusData.status === 'rejected'
+                  ? 'rejected'
+                  : statusData.status === 'suspended'
+                    ? 'suspended'
+                    : 'pending';
+
+            setAccessRequest(statusData.accessRequest ?? null);
+
+            if (!statusData.authorized || normalizedStatus !== 'active') {
+              setProfile(null);
+              setActivity(null);
+              setAccessStatus(normalizedStatus);
+              setAuthError(null);
+              if (expectedUid) {
+                syncedUidRef.current = expectedUid;
+              }
+              return;
+            }
+
+            const profileResponse = await authenticatedFetch(
               '/api/users/profile',
               { method: 'GET' },
               {
@@ -140,10 +233,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               return;
             }
 
-            if (response.ok) {
-              const data = await response.json();
+            if (profileResponse.ok) {
+              const data = await profileResponse.json();
               setProfile(data.profile ?? null);
               setActivity(data.activitySummary ?? null);
+              setAccessStatus('active');
               setAuthError(null);
               if (expectedUid) {
                 syncedUidRef.current = expectedUid;
@@ -151,25 +245,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               return;
             }
 
-            if (transientStatuses.has(response.status) && attempt < maxAttempts) {
+            if (profileResponse.status === 403) {
+              const errData = await profileResponse.json().catch(() => ({}));
+              setProfile(null);
+              setActivity(null);
+              setAccessStatus(
+                errData?.error === 'ACCOUNT_SUSPENDED'
+                  ? 'suspended'
+                  : errData?.error === 'ACCESS_REJECTED'
+                    ? 'rejected'
+                    : 'pending'
+              );
+              setAuthError(null);
+              return;
+            }
+
+            if (transientStatuses.has(profileResponse.status) && attempt < maxAttempts) {
               await new Promise((resolve) => setTimeout(resolve, attempt * 800));
               continue;
             }
 
-            if (response.status === 401) {
+            if (profileResponse.status === 401) {
               return;
             }
 
-            const errData = await response.json().catch(() => ({}));
+            const errData = await profileResponse.json().catch(() => ({}));
             const message =
               typeof errData?.message === 'string' && errData.message.trim()
                 ? errData.message
-                : `Falha ao sincronizar perfil com o banco de dados (HTTP ${response.status}).`;
+                : `Falha ao sincronizar perfil com o banco de dados (HTTP ${profileResponse.status}).`;
             throw new Error(message);
           }
         } catch (err) {
           console.error('Profile sync error:', err);
-          setAuthError(err instanceof Error ? err.message : 'Erro ao sincronizar perfil.');
+          setProfile(null);
+          setActivity(null);
+          setAccessStatus('error');
+          setAuthError(err instanceof Error ? err.message : 'Erro ao validar acesso.');
         } finally {
           if (inFlightSyncRef.current?.token === token) {
             inFlightSyncRef.current = null;
@@ -211,10 +323,55 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [getFreshIdToken, handleInvalidSession]
   );
 
+  const submitAccessRequest = useCallback(
+    async (reason: string): Promise<{ ok: boolean; message: string }> => {
+      const clean = reason.trim();
+      if (clean.length < 5) {
+        return {
+          ok: false,
+          message: 'Descreva brevemente o motivo da solicitação (mínimo de 5 caracteres).',
+        };
+      }
+
+      try {
+        const response = await authFetch('/api/users/access-request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: clean }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          return {
+            ok: false,
+            message:
+              typeof data?.message === 'string'
+                ? data.message
+                : 'Não foi possível enviar a solicitação de acesso.',
+          };
+        }
+
+        setAccessRequest(data.accessRequest ?? null);
+        setAccessStatus('pending');
+        return {
+          ok: true,
+          message:
+            typeof data?.message === 'string'
+              ? data.message
+              : 'Solicitação enviada. Aguarde aprovação do proprietário.',
+        };
+      } catch {
+        return {
+          ok: false,
+          message: 'Erro de rede ao enviar a solicitação de acesso.',
+        };
+      }
+    },
+    [authFetch]
+  );
+
   useEffect(() => {
     let active = true;
 
-    // Trata retorno de autenticação por redirecionamento (Capacitor / WebView mobile).
     if (isNativeCapacitorRuntime()) {
       getRedirectResult(auth).catch((err) => {
         if (!active) return;
@@ -242,15 +399,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const shouldSync =
             previousUid !== user.uid || syncedUidRef.current !== user.uid;
           if (shouldSync) {
+            setAccessStatus('loading');
             await syncProfileWithBackend(token, user.uid);
           }
         } catch (err) {
           if (!active) return;
           console.error('Failed to get ID token:', err);
+          setAccessStatus('error');
           setAuthError('Não foi possível obter o token de autenticação.');
         }
       } else {
-        clearSessionState();
+        clearSessionState(undefined, 'unauthenticated');
       }
 
       if (active) {
@@ -277,6 +436,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const token = await cred.user.getIdToken();
       activeTokenRef.current = token;
       setIdToken(token);
+      setAccessStatus('loading');
       await syncProfileWithBackend(token, cred.user.uid);
     } catch (err) {
       console.error('Sign-in failed:', err);
@@ -289,7 +449,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = useCallback(async () => {
     setAuthError(null);
     await signOut(auth);
-    clearSessionState();
+    clearSessionState(undefined, 'unauthenticated');
   }, [clearSessionState]);
 
   const refreshProfile = useCallback(async () => {
@@ -297,6 +457,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!currentUser) return;
     const token = await getFreshIdToken(true);
     if (!token) return;
+    setAccessStatus('loading');
     await syncProfileWithBackend(token, currentUser.uid);
   }, [firebaseUser, getFreshIdToken, syncProfileWithBackend]);
 
@@ -306,12 +467,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firebaseUser,
         profile,
         activity,
+        accessStatus,
+        accessRequest,
         idToken,
         loading,
         authError,
         signInWithGoogle,
         logout,
         refreshProfile,
+        submitAccessRequest,
         getFreshIdToken,
         authFetch,
       }}

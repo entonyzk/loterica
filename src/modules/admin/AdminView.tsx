@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { AccessManagementPanel } from './AccessManagementPanel';
 import { DataCenterPanel } from './DataCenterPanel';
 
 interface OpenApiPathInfo {
@@ -27,8 +28,9 @@ const RBAC_MATRIX = [
 ];
 
 export const AdminView: React.FC = () => {
-  const { profile, idToken } = useAuth();
+  const { profile, idToken, authFetch } = useAuth();
   const [openApiRoutes, setOpenApiRoutes] = useState<OpenApiPathInfo[]>([]);
+  const [openApiJson, setOpenApiJson] = useState<Record<string, unknown> | null>(null);
   const [dataSources, setDataSources] = useState<DataSourceItem[] | null>(null);
   const [adminError, setAdminError] = useState<string | null>(null);
 
@@ -37,11 +39,17 @@ export const AdminView: React.FC = () => {
   useEffect(() => {
     let active = true;
     async function loadOpenApi() {
+      if (!idToken) {
+        setOpenApiRoutes([]);
+        setOpenApiJson(null);
+        return;
+      }
       try {
-        const res = await fetch('/api/docs/openapi.json');
+        const res = await authFetch('/api/docs/openapi.json');
         if (!res.ok) return;
         const spec = await res.json();
         if (!active || !spec.paths) return;
+        setOpenApiJson(spec);
 
         const list: OpenApiPathInfo[] = [];
         for (const [pathKey, methodsObj] of Object.entries(spec.paths)) {
@@ -65,7 +73,7 @@ export const AdminView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [idToken, authFetch]);
 
   useEffect(() => {
     let active = true;
@@ -75,9 +83,7 @@ export const AdminView: React.FC = () => {
         return;
       }
       try {
-        const res = await fetch('/api/admin/data-sources', {
-          headers: { Authorization: `Bearer ${idToken}` },
-        });
+        const res = await authFetch('/api/admin/data-sources');
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.message || 'Acesso restrito a administradores.');
@@ -95,7 +101,7 @@ export const AdminView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [idToken, isAdmin]);
+  }, [idToken, isAdmin, authFetch]);
 
   return (
     <div className="space-y-6">
@@ -109,6 +115,9 @@ export const AdminView: React.FC = () => {
           Painel Administrativo e Arquitetura
         </h1>
       </div>
+
+      {/* Gestão de Acessos Privados (exclusivo super_admin) */}
+      <AccessManagementPanel />
 
       {/* Central de Dados LOTUS (Etapa 4) */}
       <DataCenterPanel />
@@ -205,14 +214,25 @@ export const AdminView: React.FC = () => {
           <h2 className="font-display text-base font-semibold text-[#F1F2F4]">
             Contratos REST (OpenAPI 3.1)
           </h2>
-          <a
-            href="/api/docs/openapi.json"
-            target="_blank"
-            rel="noreferrer"
-            className="font-mono-tabular text-xs text-[#E5C158] hover:underline"
-          >
-            /api/docs/openapi.json
-          </a>
+          {openApiJson && (
+            <button
+              type="button"
+              onClick={() => {
+                const blob = new Blob([JSON.stringify(openApiJson, null, 2)], {
+                  type: 'application/json',
+                });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'lotus-openapi.json';
+                link.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="font-mono-tabular text-xs text-[#E5C158] hover:underline cursor-pointer"
+            >
+              Baixar OpenAPI JSON
+            </button>
+          )}
         </div>
 
         <div className="mt-4 overflow-x-auto">

@@ -7,7 +7,16 @@ import {
   isDatabaseUnavailableError,
 } from '../../../src/db/index.ts';
 import { analysisHistory, lotteryTypes, simulations, userBets, users } from '../../../src/db/schema.ts';
-import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
+import {
+  AccessManagementError,
+  getUserAccessRequestInfo,
+  submitUserAccessRequest,
+} from '../../../src/db/users.ts';
+import {
+  requireAuth,
+  requireAuthenticatedIdentity,
+  type AuthRequest,
+} from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/validate.ts';
 import { activeSimulationPredicate } from '../simulation-persistence/retention-policy.ts';
 
@@ -16,6 +25,12 @@ export const usersRouter = Router();
 const updateProfileSchema = z
   .object({
     name: z.string().trim().min(2).max(120),
+  })
+  .strict();
+
+const accessRequestSchema = z
+  .object({
+    reason: z.string().trim().min(5).max(500),
   })
   .strict();
 
@@ -95,6 +110,99 @@ async function hasSimulationRetentionColumns(): Promise<boolean> {
   }
   return retentionColumnsCheckInFlight;
 }
+
+/**
+ * GET /api/users/access-status
+ * Permite ao usuário autenticado via Firebase verificar se seu acesso está
+ * pendente, aprovado (ativo), recusado ou suspenso.
+ */
+usersRouter.get('/access-status', requireAuthenticatedIdentity, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser;
+    if (!dbUser) {
+      return res.status(401).json({
+        error: 'UNAUTHORIZED',
+        message: 'Usuário não autenticado.',
+      });
+    }
+
+    const accessRequest =
+      dbUser.status === 'active' ? null : await getUserAccessRequestInfo(dbUser.id);
+
+    return res.json({
+      authorized: dbUser.status === 'active',
+      status: dbUser.status,
+      user: {
+        id: dbUser.id,
+        uid: dbUser.uid,
+        name: dbUser.name,
+        email: dbUser.email,
+        status: dbUser.status,
+        role: dbUser.status === 'active' ? dbUser.role : 'user',
+      },
+      accessRequest,
+    });
+  } catch (error) {
+    return handleUsersDatabaseError(
+      error,
+      res,
+      'fetch user access status',
+      'Não foi possível verificar o status de acesso da conta.'
+    );
+  }
+});
+
+/**
+ * POST /api/users/access-request
+ * Registra ou atualiza justificativa de solicitação de acesso para contas pendentes ou recusadas.
+ * Nunca concede acesso nem eleva papel — apenas aguarda aprovação do super_admin.
+ */
+usersRouter.post(
+  '/access-request',
+  requireAuthenticatedIdentity,
+  validateBody(accessRequestSchema),
+  async (req: AuthRequest, res) => {
+    try {
+      const dbUser = req.dbUser;
+      if (!dbUser) {
+        return res.status(401).json({
+          error: 'UNAUTHORIZED',
+          message: 'Usuário não autenticado.',
+        });
+      }
+
+      const { reason } = req.body as z.infer<typeof accessRequestSchema>;
+      const outcome = await submitUserAccessRequest({
+        userId: dbUser.id,
+        uid: dbUser.uid,
+        currentStatus: dbUser.status,
+        reason,
+        ipAddress: req.ip ?? null,
+      });
+
+      return res.status(201).json({
+        authorized: false,
+        status: outcome.user.status,
+        message:
+          'Solicitação enviada com sucesso. O acesso será liberado somente após aprovação do proprietário.',
+        accessRequest: outcome.accessRequest,
+      });
+    } catch (error) {
+      if (error instanceof AccessManagementError) {
+        return res.status(error.statusCode).json({
+          error: error.code,
+          message: error.message,
+        });
+      }
+      return handleUsersDatabaseError(
+        error,
+        res,
+        'submit user access request',
+        'Não foi possível registrar a solicitação de acesso.'
+      );
+    }
+  }
+);
 
 usersRouter.get('/profile', requireAuth, async (req: AuthRequest, res) => {
   try {

@@ -278,7 +278,7 @@ describe('Etapa 5.5.1-C P2/P3 — F-04 (contagem de entidades derivada do schema
   it('getSchemaEntitiesCount() corresponde exatamente ao número de pgTable() em src/db/schema.ts e é exposto em /api/health', async () => {
     const schemaSource = fs.readFileSync(path.resolve(process.cwd(), 'src/db/schema.ts'), 'utf-8');
     const pgTableMatches = schemaSource.match(/\bpgTable\s*\(/g) ?? [];
-    expect(pgTableMatches.length).toBe(27);
+    expect(pgTableMatches.length).toBe(28);
     expect(getSchemaEntitiesCount()).toBe(pgTableMatches.length);
 
     const app = createApp();
@@ -289,7 +289,7 @@ describe('Etapa 5.5.1-C P2/P3 — F-04 (contagem de entidades derivada do schema
       const res = await fetch(`http://127.0.0.1:${address.port}/api/health`);
       expect(res.status).toBe(200);
       const body = await res.json();
-      expect(body.schemaEntitiesCount).toBe(27);
+      expect(body.schemaEntitiesCount).toBe(28);
     } finally {
       await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }

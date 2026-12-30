@@ -18,6 +18,7 @@ import {
   buildHelmetOptions,
   buildRateLimitStore,
 } from './server/config/security.ts';
+import { requireAuth } from './server/middleware/auth.ts';
 import { ConcurrencyStorageError } from './server/modules/shared-state/pg-concurrency-guard.ts';
 import { RateLimitStoreError } from './server/modules/shared-state/pg-rate-limit-store.ts';
 import { ReceiptStorageError } from './server/modules/simulation-persistence/pg-receipt-store.ts';
@@ -105,7 +106,7 @@ export function createApp() {
     });
   });
 
-  app.get('/api/docs/openapi.json', diagnosticsLimiter, (_req, res) => {
+  app.get('/api/docs/openapi.json', diagnosticsLimiter, requireAuth, (_req, res) => {
     res.json(buildOpenApiSpec());
   });
 

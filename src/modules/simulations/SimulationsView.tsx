@@ -19,7 +19,7 @@ export interface SimulationsViewProps {
 }
 
 export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory }) => {
-  const { firebaseUser, profile, idToken, loading: authLoading, signInWithGoogle } = useAuth();
+  const { firebaseUser, profile, idToken, loading: authLoading, signInWithGoogle, authFetch } = useAuth();
 
   const [activeTab, setActiveTab] = useState<SimulationSubModuleId>('simulator');
   const [engineMode, setEngineMode] = useState<SimulationEngineMode>('local');
@@ -38,7 +38,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
       setCatalogLoading(true);
       setCatalogError(null);
       try {
-        const res = await fetch('/api/lotteries');
+        const res = await authFetch('/api/lotteries');
         if (!res.ok) {
           const parsedErr = await parseApiErrorResponse(
             res,
@@ -68,7 +68,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   useEffect(() => {
     if (selectedLotteryId === null) {
@@ -78,7 +78,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
     let active = true;
     async function loadDetail(lotteryId: number) {
       try {
-        const res = await fetch(`/api/lotteries/${lotteryId}`);
+        const res = await authFetch(`/api/lotteries/${lotteryId}`);
         if (!res.ok) return;
         const json = (await res.json()) as CatalogLotteryDetail;
         if (active) {
@@ -92,7 +92,7 @@ export const SimulationsView: React.FC<SimulationsViewProps> = ({ onOpenHistory 
     return () => {
       active = false;
     };
-  }, [selectedLotteryId]);
+  }, [selectedLotteryId, authFetch]);
 
   const selectedLottery = useMemo(
     () => lotteries.find((l) => l.id === selectedLotteryId) ?? null,

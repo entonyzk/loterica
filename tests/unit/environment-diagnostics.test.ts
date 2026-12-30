@@ -22,7 +22,37 @@ import {
   resolvePythonBaseUrl,
 } from '../../server/modules/math-bridge/client.ts';
 import { DatabaseNotConfiguredError, createPool, isDatabaseUnavailableError } from '../../src/db/index.ts';
+import * as usersDb from '../../src/db/users.ts';
+import { adminAuth } from '../../src/lib/firebase-admin.ts';
 import { OverviewDashboard } from '../../src/modules/ui/OverviewDashboard.tsx';
+
+vi.mock('../../src/modules/auth/AuthContext', () => ({
+  useAuth: () => ({
+    firebaseUser: { uid: 'uid-diag', email: 'diag@lotus.local' },
+    profile: {
+      id: 1,
+      uid: 'uid-diag',
+      name: 'Diagnostico',
+      email: 'diag@lotus.local',
+      role: 'user',
+      status: 'active',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:00.000Z',
+    },
+    activity: null,
+    idToken: 'mock-diag-token',
+    loading: false,
+    authError: null,
+    accessStatus: 'active',
+    accessRequest: null,
+    signInWithGoogle: async () => undefined,
+    logout: async () => undefined,
+    refreshProfile: async () => undefined,
+    submitAccessRequest: async () => undefined,
+    getFreshIdToken: async () => 'mock-diag-token',
+    authFetch: (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
+  }),
+}));
 
 async function startTempServer() {
   const app = createApp();
@@ -73,7 +103,7 @@ describe('Etapa 5.5.1-C — Diagnóstico de ambiente e inicialização sem servi
       expect((byId.get('gemini') as { state: string }).state).toBe('not_configured');
       expect((byId.get('math_engine') as { state: string }).state).toBe('not_configured');
 
-      // Rotas dependentes de banco continuam protegidas (fail-closed)
+      // Sem SQL_* em runtime real, o rate limiter compartilhado em PostgreSQL falha fechado com 503 antes da rota
       const lotteriesRes = await fetch(`${srv.baseUrl}/api/lotteries`);
       expect(lotteriesRes.status).toBe(503);
     } finally {
@@ -97,11 +127,32 @@ describe('Etapa 5.5.1-C — Diagnóstico de ambiente e inicialização sem servi
     vi.stubEnv('MATH_ENGINE_URL', mathUrlCanary);
     vi.stubEnv('MATH_ENGINE_INTERNAL_TOKEN', tokenCanary);
 
+    const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-openapi-check',
+      email: 'openapi@lotus.test',
+      email_verified: true,
+    } as never);
+    const userSpy = vi.spyOn(usersDb, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-openapi-check',
+      name: 'OpenAPI Checker',
+      email: 'openapi@lotus.test',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
     const srv = await startTempServer();
     try {
+      const unauthOpenApi = await fetch(`${srv.baseUrl}/api/docs/openapi.json`);
+      expect(unauthOpenApi.status).toBe(401);
+
       const [healthRes, openapiRes] = await Promise.all([
         fetch(`${srv.baseUrl}/api/health`),
-        fetch(`${srv.baseUrl}/api/docs/openapi.json`),
+        fetch(`${srv.baseUrl}/api/docs/openapi.json`, {
+          headers: { Authorization: 'Bearer valid-openapi-token' },
+        }),
       ]);
       expect(healthRes.status).toBe(200);
       expect(openapiRes.status).toBe(200);
@@ -118,6 +169,8 @@ describe('Etapa 5.5.1-C — Diagnóstico de ambiente e inicialização sem servi
       expect(healthJson.mathEngine.configured).toBe(true);
       expect(healthJson.mathEngine.authTokenConfigured).toBe(true);
       expect(healthJson.mathEngine.configuredUrl).toBeUndefined();
+      verifySpy.mockRestore();
+      userSpy.mockRestore();
     } finally {
       await srv.close();
     }

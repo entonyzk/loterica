@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AuthProvider, useAuth } from './modules/auth/AuthContext';
+import { PrivateAccessGate } from './modules/auth/PrivateAccessGate';
 import { LotteriesView } from './modules/lotteries/LotteriesView';
 import { MathLabView } from './modules/probabilities/MathLabView';
 import { ErrorBoundary } from './modules/ui/ErrorBoundary';
@@ -520,7 +521,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <LotusShell />
+        <PrivateAccessGate>
+          <LotusShell />
+        </PrivateAccessGate>
       </AuthProvider>
     </ErrorBoundary>
   );

@@ -510,249 +510,311 @@ describe('Unitários — 3. Validação Matemática e Resiliência da Ponte Node
   });
 
   it('valida estritamente código, ID, versão de regra verificada, universo, sorteio e limites de dezenas vs. modo livre', async () => {
-    // 1. Modo Parâmetros Livres funciona independentemente do catálogo
-    const freeOk = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'free',
-        lotteryCode: 'generic-reference',
-        universeSize: 30,
-        drawnCount: 4,
-        chosenCount: 4,
-      }),
+    const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-local-math-user',
+      email: 'localmath@lotus.test',
+      email_verified: true,
+    } as never);
+    const userSpy = vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-local-math-user',
+      name: 'Local Math User',
+      email: 'localmath@lotus.test',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
     });
-    expect(freeOk.status).toBe(200);
-    const freeJson = await freeOk.json();
-    expect(freeJson.modalityContext.mode).toBe('free');
-    expect(freeJson.totalCombinations).toBe('27405');
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer test-local-math-token',
+    };
+    try {
+      // 0. Sem autenticação -> 401
+      const unauthLocal = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'free',
+          lotteryCode: 'generic-reference',
+          universeSize: 30,
+          drawnCount: 4,
+          chosenCount: 4,
+        }),
+      });
+      expect(unauthLocal.status).toBe(401);
 
-    // 2. Modo livre não pode se passar por modalidade do catálogo
-    const freeConflict = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'free',
-        lotteryCode: 'mega-sena',
-        universeSize: 60,
-        drawnCount: 6,
-        chosenCount: 6,
-      }),
-    });
-    expect(freeConflict.status).toBe(400);
-    expect((await freeConflict.json()).error).toBe('MODALITY_MODE_CONFLICT');
+      // 1. Modo Parâmetros Livres funciona independentemente do catálogo
+      const freeOk = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'free',
+          lotteryCode: 'generic-reference',
+          universeSize: 30,
+          drawnCount: 4,
+          chosenCount: 4,
+        }),
+      });
+      expect(freeOk.status).toBe(200);
+      const freeJson = await freeOk.json();
+      expect(freeJson.modalityContext.mode).toBe('free');
+      expect(freeJson.totalCombinations).toBe('27405');
 
-    // 3. Modalidade aguardando configuração (sem regra verificada) -> 409 explícito
-    const awaitingRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 2,
-        lotteryCode: 'quina',
-        universeSize: 80,
-        drawnCount: 5,
-        chosenCount: 5,
-      }),
-    });
-    expect(awaitingRes.status).toBe(409);
-    expect((await awaitingRes.json()).error).toBe('MODALITY_AWAITING_CONFIGURATION');
+      // 2. Modo livre não pode se passar por modalidade do catálogo
+      const freeConflict = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'free',
+          lotteryCode: 'mega-sena',
+          universeSize: 60,
+          drawnCount: 6,
+          chosenCount: 6,
+        }),
+      });
+      expect(freeConflict.status).toBe(400);
+      expect((await freeConflict.json()).error).toBe('MODALITY_MODE_CONFLICT');
 
-    // 4. Divergência entre ID e código -> 400 MODALITY_MISMATCH
-    const mismatchRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'quina',
-        chosenCount: 6,
-      }),
-    });
-    expect(mismatchRes.status).toBe(400);
-    expect((await mismatchRes.json()).error).toBe('MODALITY_MISMATCH');
+      // 3. Modalidade aguardando configuração (sem regra verificada) -> 409 explícito
+      const awaitingRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 2,
+          lotteryCode: 'quina',
+          universeSize: 80,
+          drawnCount: 5,
+          chosenCount: 5,
+        }),
+      });
+      expect(awaitingRes.status).toBe(409);
+      expect((await awaitingRes.json()).error).toBe('MODALITY_AWAITING_CONFIGURATION');
 
-    // 5. Versão de regra não verificada explicitada -> 409 MODALITY_AWAITING_CONFIGURATION
-    const unverifiedRuleRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
-        ruleVersionId: 11,
-        chosenCount: 6,
-      }),
-    });
-    expect(unverifiedRuleRes.status).toBe(409);
-    expect((await unverifiedRuleRes.json()).error).toBe('MODALITY_AWAITING_CONFIGURATION');
+      // 4. Divergência entre ID e código -> 400 MODALITY_MISMATCH
+      const mismatchRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'quina',
+          chosenCount: 6,
+        }),
+      });
+      expect(mismatchRes.status).toBe(400);
+      expect((await mismatchRes.json()).error).toBe('MODALITY_MISMATCH');
 
-    // 6. Parâmetros arbitrários para modalidade -> 400 MODALITY_PARAMETER_MISMATCH
-    const arbitraryParamsRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      // 5. Versão de regra não verificada explicitada -> 409 MODALITY_AWAITING_CONFIGURATION
+      const unverifiedRuleRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          ruleVersionId: 11,
+          chosenCount: 6,
+        }),
+      });
+      expect(unverifiedRuleRes.status).toBe(409);
+      expect((await unverifiedRuleRes.json()).error).toBe('MODALITY_AWAITING_CONFIGURATION');
+
+      // 6. Parâmetros arbitrários para modalidade -> 400 MODALITY_PARAMETER_MISMATCH
+      const arbitraryParamsRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          ruleVersionId: 10,
+          universeSize: 55,
+          drawnCount: 6,
+          chosenCount: 6,
+        }),
+      });
+      expect(arbitraryParamsRes.status).toBe(400);
+      expect((await arbitraryParamsRes.json()).error).toBe('MODALITY_PARAMETER_MISMATCH');
+
+      // 7. Dezenas escolhidas fora dos limites da regra [6..15] -> 400 MODALITY_CHOSEN_OUT_OF_RANGE
+      const outOfRangeRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          ruleVersionId: 10,
+          chosenCount: 5,
+        }),
+      });
+      expect(outOfRangeRes.status).toBe(400);
+      expect((await outOfRangeRes.json()).error).toBe('MODALITY_CHOSEN_OUT_OF_RANGE');
+
+      // 8. Regra verificada com todos os campos consistentes -> 200 com modalityContext validado
+      const validModalityRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          ruleVersionId: 10,
+          universeSize: 60,
+          drawnCount: 6,
+          chosenCount: 6,
+        }),
+      });
+      expect(validModalityRes.status).toBe(200);
+      const validJson = await validModalityRes.json();
+      expect(validJson.totalCombinations).toBe('50063860');
+      expect(validJson.modalityContext).toMatchObject({
         mode: 'modality',
         lotteryId: 1,
         lotteryCode: 'mega-sena',
         ruleVersionId: 10,
-        universeSize: 55,
-        drawnCount: 6,
-        chosenCount: 6,
-      }),
-    });
-    expect(arbitraryParamsRes.status).toBe(400);
-    expect((await arbitraryParamsRes.json()).error).toBe('MODALITY_PARAMETER_MISMATCH');
-
-    // 7. Dezenas escolhidas fora dos limites da regra [6..15] -> 400 MODALITY_CHOSEN_OUT_OF_RANGE
-    const outOfRangeRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
-        ruleVersionId: 10,
-        chosenCount: 5,
-      }),
-    });
-    expect(outOfRangeRes.status).toBe(400);
-    expect((await outOfRangeRes.json()).error).toBe('MODALITY_CHOSEN_OUT_OF_RANGE');
-
-    // 8. Regra verificada com todos os campos consistentes -> 200 com modalityContext validado
-    const validModalityRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
-        ruleVersionId: 10,
-        universeSize: 60,
-        drawnCount: 6,
-        chosenCount: 6,
-      }),
-    });
-    expect(validModalityRes.status).toBe(200);
-    const validJson = await validModalityRes.json();
-    expect(validJson.totalCombinations).toBe('50063860');
-    expect(validJson.modalityContext).toMatchObject({
-      mode: 'modality',
-      lotteryId: 1,
-      lotteryCode: 'mega-sena',
-      ruleVersionId: 10,
-      ruleVersionNumber: 1,
-      isVerified: true,
-    });
+        ruleVersionNumber: 1,
+        isVerified: true,
+      });
+    } finally {
+      verifySpy.mockRestore();
+      userSpy.mockRestore();
+    }
   });
 
   it('aplica vigência temporal (validFrom/validTo), bloqueia regras futuras ou expiradas e resolve concurso histórico', async () => {
-    // 1. Sem ruleVersionId explícito no cálculo atual -> ignora expirada (#9), futura (#12) e não verificada (#11), selecionando #10
-    const autoCurrent = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
-        chosenCount: 6,
-      }),
+    const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-local-math-user',
+      email: 'localmath@lotus.test',
+      email_verified: true,
+    } as never);
+    const userSpy = vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-local-math-user',
+      name: 'Local Math User',
+      email: 'localmath@lotus.test',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
     });
-    expect(autoCurrent.status).toBe(200);
-    const autoJson = await autoCurrent.json();
-    expect(autoJson.modalityContext.ruleVersionId).toBe(10);
-    expect(autoJson.modalityContext.referenceSource).toBe('current_timestamp');
-    expect(typeof autoJson.modalityContext.referenceDate).toBe('string');
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer test-local-math-token',
+    };
+    try {
+      // 1. Sem ruleVersionId explícito no cálculo atual -> ignora expirada (#9), futura (#12) e não verificada (#11), selecionando #10
+      const autoCurrent = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          chosenCount: 6,
+        }),
+      });
+      expect(autoCurrent.status).toBe(200);
+      const autoJson = await autoCurrent.json();
+      expect(autoJson.modalityContext.ruleVersionId).toBe(10);
+      expect(autoJson.modalityContext.referenceSource).toBe('current_timestamp');
+      expect(typeof autoJson.modalityContext.referenceDate).toBe('string');
 
-    // 2. Regra futura explícita para cálculo atual -> 409 RULE_VERSION_FUTURE
-    const futureRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
-        ruleVersionId: 12,
-        chosenCount: 6,
-      }),
-    });
-    expect(futureRes.status).toBe(409);
-    expect((await futureRes.json()).error).toBe('RULE_VERSION_FUTURE');
+      // 2. Regra futura explícita para cálculo atual -> 409 RULE_VERSION_FUTURE
+      const futureRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          ruleVersionId: 12,
+          chosenCount: 6,
+        }),
+      });
+      expect(futureRes.status).toBe(409);
+      expect((await futureRes.json()).error).toBe('RULE_VERSION_FUTURE');
 
-    // 3. Regra expirada explícita para cálculo atual -> 409 RULE_VERSION_EXPIRED
-    const expiredRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
+      // 3. Regra expirada explícita para cálculo atual -> 409 RULE_VERSION_EXPIRED
+      const expiredRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          ruleVersionId: 9,
+          chosenCount: 6,
+        }),
+      });
+      expect(expiredRes.status).toBe(409);
+      expect((await expiredRes.json()).error).toBe('RULE_VERSION_EXPIRED');
+
+      // 4. Modalidade que possui apenas regra futura -> 409 RULE_NOT_EFFECTIVE_AT_DATE
+      const futureOnlyRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 3,
+          lotteryCode: 'future-only',
+          chosenCount: 5,
+        }),
+      });
+      expect(futureOnlyRes.status).toBe(409);
+      expect((await futureOnlyRes.json()).error).toBe('RULE_NOT_EFFECTIVE_AT_DATE');
+
+      // 5. Cálculo com data histórica de referência (2021) -> seleciona regra #9 (N=50, k=5) e registra referenceDate
+      const historicalDateRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          referenceDate: '2021-07-15T20:00:00.000Z',
+          chosenCount: 6,
+        }),
+      });
+      expect(historicalDateRes.status).toBe(200);
+      const histDateJson = await historicalDateRes.json();
+      expect(histDateJson.modalityContext).toMatchObject({
         ruleVersionId: 9,
-        chosenCount: 6,
-      }),
-    });
-    expect(expiredRes.status).toBe(409);
-    expect((await expiredRes.json()).error).toBe('RULE_VERSION_EXPIRED');
-
-    // 4. Modalidade que possui apenas regra futura -> 409 RULE_NOT_EFFECTIVE_AT_DATE
-    const futureOnlyRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 3,
-        lotteryCode: 'future-only',
-        chosenCount: 5,
-      }),
-    });
-    expect(futureOnlyRes.status).toBe(409);
-    expect((await futureOnlyRes.json()).error).toBe('RULE_NOT_EFFECTIVE_AT_DATE');
-
-    // 5. Cálculo com data histórica de referência (2021) -> seleciona regra #9 (N=50, k=5) e registra referenceDate
-    const historicalDateRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
+        universeSize: 50,
+        drawnCount: 5,
+        referenceSource: 'explicit_reference_date',
         referenceDate: '2021-07-15T20:00:00.000Z',
-        chosenCount: 6,
-      }),
-    });
-    expect(historicalDateRes.status).toBe(200);
-    const histDateJson = await historicalDateRes.json();
-    expect(histDateJson.modalityContext).toMatchObject({
-      ruleVersionId: 9,
-      universeSize: 50,
-      drawnCount: 5,
-      referenceSource: 'explicit_reference_date',
-      referenceDate: '2021-07-15T20:00:00.000Z',
-    });
+      });
 
-    // 6. Cálculo vinculado a concurso histórico (#501 / concurso 1200) -> identifica regra #9 vigente na drawDate
-    const contestRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'modality',
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
+      // 6. Cálculo vinculado a concurso histórico (#501 / concurso 1200) -> identifica regra #9 vigente na drawDate
+      const contestRes = await fetch(`${baseUrl}/api/math/local/theoretical`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mode: 'modality',
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          contestId: 501,
+          chosenCount: 6,
+        }),
+      });
+      expect(contestRes.status).toBe(200);
+      const contestJson = await contestRes.json();
+      expect(contestJson.modalityContext).toMatchObject({
+        ruleVersionId: 9,
         contestId: 501,
-        chosenCount: 6,
-      }),
-    });
-    expect(contestRes.status).toBe(200);
-    const contestJson = await contestRes.json();
-    expect(contestJson.modalityContext).toMatchObject({
-      ruleVersionId: 9,
-      contestId: 501,
-      contestNumber: 1200,
-      referenceSource: 'historical_contest',
-      referenceDate: '2021-07-15T20:00:00.000Z',
-      simpleBetPriceCents: null,
-      tariffIsVerified: false,
-    });
+        contestNumber: 1200,
+        referenceSource: 'historical_contest',
+        referenceDate: '2021-07-15T20:00:00.000Z',
+        simpleBetPriceCents: null,
+        tariffIsVerified: false,
+      });
+    } finally {
+      verifySpy.mockRestore();
+      userSpy.mockRestore();
+    }
   });
 });
 
@@ -1041,33 +1103,69 @@ describe('Unitários — 5. Endpoints Especializados Node & Ponte Python (/api/m
   });
 
   it('executa POST /api/math/local/specialized para regra verificada e rejeita modalidade não configurada', async () => {
-    const okRes = await fetch(`${baseUrl}/api/math/local/specialized`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lotteryId: 1,
-        lotteryCode: 'mega-sena',
-        chosenCount: 7,
-        simpleGamesCount: 7,
-      }),
+    const verifySpy = vi.spyOn(adminAuth, 'verifyIdToken').mockResolvedValue({
+      uid: 'uid-local-spec-user',
+      email: 'localspec@lotus.test',
+      email_verified: true,
+    } as never);
+    const userSpy = vi.spyOn(dbUsers, 'getOrCreateUser').mockResolvedValue({
+      id: 1,
+      uid: 'uid-local-spec-user',
+      name: 'Local Spec User',
+      email: 'localspec@lotus.test',
+      status: 'active',
+      role: 'user',
+      createdAt: new Date(),
+      updatedAt: new Date(),
     });
-    expect(okRes.status).toBe(200);
-    const json = await okRes.json();
-    expect(json.executionSource).toBe('nodejs_local_bigint');
-    expect(json.multipleBet.equivalentSimpleBets).toBe('7');
-    expect(json.multipleBet.totalCostCents).toBe('4200');
-    expect(json.prizeTiers.length).toBe(3);
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer test-local-spec-token',
+    };
+    try {
+      const unauthRes = await fetch(`${baseUrl}/api/math/local/specialized`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          chosenCount: 7,
+          simpleGamesCount: 7,
+        }),
+      });
+      expect(unauthRes.status).toBe(401);
 
-    const awaitingRes = await fetch(`${baseUrl}/api/math/local/specialized`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lotteryCode: 'quina',
-        chosenCount: 5,
-      }),
-    });
-    expect(awaitingRes.status).toBe(409);
-    expect((await awaitingRes.json()).error).toBe('MODALITY_AWAITING_CONFIGURATION');
+      const okRes = await fetch(`${baseUrl}/api/math/local/specialized`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          lotteryId: 1,
+          lotteryCode: 'mega-sena',
+          chosenCount: 7,
+          simpleGamesCount: 7,
+        }),
+      });
+      expect(okRes.status).toBe(200);
+      const json = await okRes.json();
+      expect(json.executionSource).toBe('nodejs_local_bigint');
+      expect(json.multipleBet.equivalentSimpleBets).toBe('7');
+      expect(json.multipleBet.totalCostCents).toBe('4200');
+      expect(json.prizeTiers.length).toBe(3);
+
+      const awaitingRes = await fetch(`${baseUrl}/api/math/local/specialized`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          lotteryCode: 'quina',
+          chosenCount: 5,
+        }),
+      });
+      expect(awaitingRes.status).toBe(409);
+      expect((await awaitingRes.json()).error).toBe('MODALITY_AWAITING_CONFIGURATION');
+    } finally {
+      verifySpy.mockRestore();
+      userSpy.mockRestore();
+    }
   });
 
   it('valida integridade da resposta /v1/probabilities/specialized do motor Python (rejeita custo/invariante divergente)', async () => {

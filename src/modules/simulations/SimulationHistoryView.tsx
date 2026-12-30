@@ -49,7 +49,7 @@ export interface SimulationHistoryViewProps {
 }
 
 export const SimulationHistoryView: React.FC<SimulationHistoryViewProps> = ({ onNavigate }) => {
-  const { firebaseUser, idToken, loading: authLoading, signInWithGoogle } = useAuth();
+  const { firebaseUser, idToken, loading: authLoading, signInWithGoogle, authFetch } = useAuth();
   const {
     items,
     nextCursor,
@@ -102,7 +102,7 @@ export const SimulationHistoryView: React.FC<SimulationHistoryViewProps> = ({ on
     let active = true;
     async function loadLotteries() {
       try {
-        const res = await fetch('/api/lotteries');
+        const res = await authFetch('/api/lotteries');
         if (!res.ok) return;
         const json = await res.json();
         if (!active || !Array.isArray(json.items)) return;
@@ -125,7 +125,7 @@ export const SimulationHistoryView: React.FC<SimulationHistoryViewProps> = ({ on
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   // Recarrega a lista quando o token ou os filtros aplicados mudam.
   useEffect(() => {

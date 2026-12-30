@@ -30,9 +30,12 @@ vi.mock('../../src/modules/auth/AuthContext', () => ({
     idToken: authState.idToken,
     loading: false,
     authError: null,
+    accessStatus: authState.idToken ? 'active' : 'unauthenticated',
+    accessRequest: null,
     signInWithGoogle: async () => undefined,
     logout: async () => undefined,
     refreshProfile: async () => undefined,
+    submitAccessRequest: async () => undefined,
     getFreshIdToken: async () => authState.idToken,
     authFetch: authState.authFetch,
   }),
@@ -54,6 +57,7 @@ function jsonResponse(body: unknown, status: number): Response {
 beforeEach(() => {
   authState.idToken = 'secret-jwt-canary-token-xyz';
   authState.authFetch.mockReset();
+  authState.authFetch.mockImplementation((input, init) => globalThis.fetch(input, init));
   window.history.replaceState({}, '', '/');
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -90,7 +94,13 @@ describe('Etapa 5.5.1-C P2/P3 — F-01 (HistoryView utiliza authFetch e trata 40
       throw new Error(`Chamada direta inesperada em fetch(): ${url}`);
     });
 
-    authState.authFetch.mockResolvedValueOnce(jsonResponse({ total: 0, items: [] }, 200));
+    authState.authFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/users/analyses')) {
+        return jsonResponse({ total: 0, items: [] }, 200);
+      }
+      return globalThis.fetch(input, init);
+    });
 
     const { container } = render(<HistoryView />);
 
@@ -136,7 +146,13 @@ describe('Etapa 5.5.1-C P2/P3 — F-01 (HistoryView utiliza authFetch e trata 40
     ];
 
     for (const testCase of cases) {
-      authState.authFetch.mockResolvedValueOnce(jsonResponse(testCase.body, testCase.status));
+      authState.authFetch.mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/users/analyses')) {
+          return jsonResponse(testCase.body, testCase.status);
+        }
+        return globalThis.fetch(input, init);
+      });
       render(<HistoryView />);
       await waitFor(() => {
         expect(screen.getByText(testCase.expectedText)).toBeInTheDocument();
@@ -183,7 +199,13 @@ describe('Etapa 5.5.1-C P2/P3 — F-03 (mensagens estruturadas do backend sem st
         503
       );
     });
-    authState.authFetch.mockResolvedValueOnce(jsonResponse({ total: 0, items: [] }, 200));
+    authState.authFetch.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/users/analyses')) {
+        return jsonResponse({ total: 0, items: [] }, 200);
+      }
+      return globalThis.fetch(input, init);
+    });
 
     const { container } = render(<HistoryView />);
     await waitFor(() => {

@@ -13,7 +13,7 @@ import {
 } from '../../../src/db/schema.ts';
 import { ensureInitialCatalogSeededOnce } from '../../../src/db/seed-catalog.ts';
 import { selectActiveVerifiedRuleVersion } from '../../../src/modules/probabilities/rule-validity.ts';
-import { optionalAuth, requireAuth, type AuthRequest } from '../../middleware/auth.ts';
+import { requireAuth, type AuthRequest } from '../../middleware/auth.ts';
 import { validateBody, validateQuery } from '../../middleware/validate.ts';
 import {
   ELIGIBLE_STATISTICS_VALIDATION_STATUSES,
@@ -626,7 +626,7 @@ function handleStatisticsError(res: Parameters<typeof statisticsRouter.get>[1] e
 
 statisticsRouter.get(
   '/:lotteryId',
-  optionalAuth,
+  requireAuth,
   validateQuery(statsQuerySchema),
   async (req: AuthRequest, res) => {
     try {
@@ -642,7 +642,7 @@ statisticsRouter.get(
 
 statisticsRouter.get(
   '/:lotteryId/frequencies',
-  optionalAuth,
+  requireAuth,
   validateQuery(statsQuerySchema),
   async (req: AuthRequest, res) => {
     try {
@@ -658,7 +658,7 @@ statisticsRouter.get(
 
 statisticsRouter.get(
   '/:lotteryId/intervals',
-  optionalAuth,
+  requireAuth,
   validateQuery(statsQuerySchema),
   async (req: AuthRequest, res) => {
     try {
@@ -674,7 +674,7 @@ statisticsRouter.get(
 
 statisticsRouter.get(
   '/:lotteryId/distributions',
-  optionalAuth,
+  requireAuth,
   validateQuery(statsQuerySchema),
   async (req: AuthRequest, res) => {
     try {
@@ -690,7 +690,7 @@ statisticsRouter.get(
 
 statisticsRouter.get(
   '/:lotteryId/cooccurrences',
-  optionalAuth,
+  requireAuth,
   validateQuery(statsQuerySchema),
   async (req: AuthRequest, res) => {
     try {
@@ -706,7 +706,7 @@ statisticsRouter.get(
 
 statisticsRouter.get(
   '/:lotteryId/trends',
-  optionalAuth,
+  requireAuth,
   validateQuery(statsQuerySchema),
   async (req: AuthRequest, res) => {
     try {
@@ -753,7 +753,7 @@ statisticsRouter.post(
 
 statisticsRouter.post(
   '/:lotteryId/compare-periods',
-  optionalAuth,
+  requireAuth,
   validateBody(comparePeriodsBodySchema),
   async (req: AuthRequest, res) => {
     try {

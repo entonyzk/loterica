@@ -102,7 +102,7 @@ export const HistoryView: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/lotteries')
+    authFetch('/api/lotteries')
       .then((r) => (r.ok ? r.json() : { items: [] }))
       .then((json) => {
         if (active) setLotteries(json.items ?? []);
@@ -111,7 +111,7 @@ export const HistoryView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, []);
+  }, [authFetch]);
 
   useEffect(() => {
     let active = true;
@@ -126,7 +126,7 @@ export const HistoryView: React.FC = () => {
         if (contestSearch.trim() && /^\d+$/.test(contestSearch.trim())) {
           params.set('contestNumber', contestSearch.trim());
         }
-        const res = await fetch(`/api/contests?${params.toString()}`);
+        const res = await authFetch(`/api/contests?${params.toString()}`);
         if (!res.ok) {
           const parsedErr = await parseApiErrorResponse(
             res,
@@ -158,7 +158,7 @@ export const HistoryView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [page, lotteryFilter, contestSearch]);
+  }, [page, lotteryFilter, contestSearch, authFetch]);
 
   useEffect(() => {
     let active = true;
@@ -210,7 +210,7 @@ export const HistoryView: React.FC = () => {
     setDetailLoading(true);
     setDetailError(null);
     try {
-      const res = await fetch(`/api/contests/${contestId}`);
+      const res = await authFetch(`/api/contests/${contestId}`);
       if (!res.ok) {
         const parsedErr = await parseApiErrorResponse(
           res,

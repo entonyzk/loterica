@@ -8,6 +8,12 @@ import { StatisticsLabView } from '../../src/modules/statistics/StatisticsLabVie
 
 let mockedRole: 'user' | 'admin' | null = 'user';
 
+const stableStatsAuthFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const headers = new Headers(init?.headers);
+  if (mockedRole) headers.set('Authorization', 'Bearer mock-token');
+  return fetch(input, { ...init, headers });
+};
+
 vi.mock('../../src/modules/auth/AuthContext', () => ({
   useAuth: () => ({
     firebaseUser: mockedRole ? { uid: 'uid-test', email: 'test@lotus.local' } : null,
@@ -27,15 +33,14 @@ vi.mock('../../src/modules/auth/AuthContext', () => ({
     idToken: mockedRole ? 'mock-token' : null,
     loading: false,
     authError: null,
+    accessStatus: mockedRole ? 'active' : 'unauthenticated',
+    accessRequest: null,
     signInWithGoogle: async () => undefined,
     logout: async () => undefined,
     refreshProfile: async () => undefined,
+    submitAccessRequest: async () => undefined,
     getFreshIdToken: async () => (mockedRole ? 'mock-token' : null),
-    authFetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      if (mockedRole) headers.set('Authorization', 'Bearer mock-token');
-      return fetch(input, { ...init, headers });
-    },
+    authFetch: stableStatsAuthFetch,
   }),
 }));
 

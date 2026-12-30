@@ -437,7 +437,11 @@ export function createMathRouter(
    * Execução determinística local em Node.js (BigInt exato).
    * Valida estritamente modalidades verificadas ou opera em modo livre independente do catálogo.
    */
-  router.post('/local/theoretical', validateBody(theoreticalRequestSchema), async (req, res) => {
+  router.post(
+    '/local/theoretical',
+    requireAuth,
+    validateBody(theoreticalRequestSchema),
+    async (req, res) => {
     try {
       const payload = req.body as z.infer<typeof theoreticalRequestSchema>;
       const validated = await resolveAndValidateTheoreticalInput(payload, repository);
@@ -469,7 +473,11 @@ export function createMathRouter(
    * Análise especializada local em Node.js (BigInt exato) para modalidades verificadas
    * (faixas oficiais, P(premiação) vs P(sem prêmio), apostas simples vs múltiplas, memória de cálculo).
    */
-  router.post('/local/specialized', validateBody(specializedRequestSchema), async (req, res) => {
+  router.post(
+    '/local/specialized',
+    requireAuth,
+    validateBody(specializedRequestSchema),
+    async (req, res) => {
     try {
       const payload = req.body as z.infer<typeof specializedRequestSchema>;
       if (payload.lotteryCode === 'generic-reference' || payload.mode === 'free') {
